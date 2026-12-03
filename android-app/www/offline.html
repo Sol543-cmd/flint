@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flint</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #201c2d; color: #ece9f6; font-family: system-ui, -apple-system, Roboto, sans-serif; }
+  main { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 32px; box-sizing: border-box; max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  p { font-size: 16px; line-height: 1.55; color: #c9c4dc; margin: 0 0 24px; }
+  button { min-height: 50px; border: 0; border-radius: 12px; background: #6b5ce7; color: #fff; font: inherit; font-size: 16px; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Flint needs the internet once</h1>
+  <p>The first time it opens, Flint downloads itself and your vault. After that it works offline. Connect to Wi-Fi or mobile data, then try again.</p>
+  <button onclick="history.length > 1 ? history.back() : location.reload()">Try again</button>
+</main>
+</body>
+</html>
