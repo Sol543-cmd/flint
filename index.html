@@ -392,6 +392,11 @@
   </header>
   <div class="screen-body">
     <section class="group">
+      <h2>Flint – Write</h2>
+      <p class="group-text">A quiet writing mode for this device: a blank dashboard, your notes and folders, and a distraction-free editor. Good for an old phone with a Bluetooth keyboard. Your other devices aren’t affected.</p>
+      <button class="btn" id="setWrite">Switch this device to Flint – Write</button>
+    </section>
+    <section class="group">
       <h2>Listening</h2>
       <label class="field col"><span>Voice</span><select id="setVoice"></select></label>
       <small>Voices come from your phone. More can be added in Android’s text-to-speech settings.</small>
@@ -464,6 +469,88 @@
       <button class="btn danger" id="setSignOut">Sign out</button>
     </section>
   </div>
+</div>
+
+<!-- Flint – Write -->
+<div id="write" hidden>
+  <section id="w-dash" class="w-screen" hidden>
+    <header class="w-top">
+      <span class="w-brand">Flint · Write</span>
+      <button class="w-ib" id="w-gear" aria-label="Writing settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
+    </header>
+    <div class="w-search">
+      <label for="w-q" class="sr">Search notes and folders</label>
+      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="w-q" type="search" placeholder="Search notes and folders" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <kbd>Ctrl O</kbd>
+    </div>
+    <div class="w-crumb" id="w-crumb" hidden></div>
+    <div class="w-lists">
+      <h2 class="w-h" id="w-list1h">Recent</h2>
+      <ul class="w-list" id="w-list1"></ul>
+      <h2 class="w-h" id="w-list2h">Folders</h2>
+      <ul class="w-list" id="w-list2"></ul>
+    </div>
+    <button class="w-plus" id="w-plus" aria-label="New note"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+    <span class="w-plus-key">Ctrl N</span>
+  </section>
+
+  <section id="w-pick" class="w-screen" hidden>
+    <div class="w-pad">
+      <h1 class="w-title" id="w-pick-title">Where should new notes go?</h1>
+      <p class="w-hint" id="w-pick-hint">Pick the folder for new notes. You can change it later, or for any single note.</p>
+      <div class="w-search"><label for="w-pick-q" class="sr">Filter folders</label><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input id="w-pick-q" type="search" placeholder="Filter folders" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <ul class="w-list" id="w-pick-list"></ul>
+    </div>
+  </section>
+
+  <section id="w-new" class="w-screen" hidden>
+    <form class="w-pad w-newform" id="w-new-form">
+      <label for="w-new-name" class="w-h">New note</label>
+      <input id="w-new-name" class="w-name" autocomplete="off" placeholder="Name" enterkeyhint="go">
+      <div class="w-saveto"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Saves to <strong id="w-new-folder"></strong></span><button type="button" class="w-link" id="w-new-change">Change</button></div>
+      <div class="w-btns"><button type="button" class="w-btn" id="w-new-cancel">Cancel</button><button type="submit" class="w-btn w-primary">Start writing</button></div>
+      <p class="w-hint">Enter starts writing. Esc cancels. Left blank, the note is named with today’s date and time.</p>
+    </form>
+  </section>
+
+  <section id="w-edit" class="w-screen" hidden>
+    <header class="w-etop">
+      <button class="w-ib" id="w-back" aria-label="Back to the dashboard (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <span class="w-path" id="w-path"></span>
+      <span class="w-status" id="w-status" role="status" aria-live="polite"></span>
+    </header>
+    <p class="w-banner" id="w-banner" hidden></p>
+    <div class="w-editor" id="w-editor"></div>
+    <button class="w-count" id="w-count" title="Tap to hide"></button>
+  </section>
+
+  <section id="w-wset" class="w-screen" hidden>
+    <header class="w-etop">
+      <button class="w-ib" id="w-set-back" aria-label="Back"><svg class="ic" aria-hidden="true"><use href="#i-left"/></svg></button>
+      <span class="w-path">Writing settings</span><span class="w-status"></span>
+    </header>
+    <div class="w-pad w-settings">
+      <div class="w-field"><span>New notes go in</span><strong id="ws-folder"></strong><button class="w-link" id="ws-change">Change</button></div>
+      <label class="w-field"><span>Font</span><select id="ws-font"></select></label>
+      <label class="w-field"><span>Text size</span><select id="ws-size"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option><option value="xl">Extra large</option></select></label>
+      <label class="w-field"><span>Theme</span><select id="ws-theme"><option value="auto">Match phone</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label class="w-field"><span>Typewriter scrolling</span><select id="ws-type"><option value="on">On</option><option value="off">Off</option></select></label>
+      <label class="w-field"><span>Focus</span><select id="ws-focus"><option value="off">Off</option><option value="sentence">Current sentence</option><option value="paragraph">Current paragraph</option></select></label>
+      <label class="w-field"><span>Word count</span><select id="ws-count"><option value="on">Show</option><option value="off">Hide</option></select></label>
+      <div class="w-keys">
+        <h2 class="w-h">Keyboard</h2>
+        <dl>
+          <dt>Ctrl N</dt><dd>New note</dd><dt>Ctrl O</dt><dd>Find a note</dd><dt>Ctrl F</dt><dd>Search (in a note: find in it)</dd>
+          <dt>Esc</dt><dd>Back to the dashboard</dd><dt>Ctrl B / Ctrl I</dt><dd>Bold / italic</dd><dt>Ctrl Shift F</dt><dd>Focus on or off</dd>
+          <dt>Ctrl Z / Ctrl Y</dt><dd>Undo / redo</dd><dt>Ctrl click</dt><dd>Open a [[link]]</dd>
+        </dl>
+      </div>
+      <button class="w-btn" id="ws-sync">Sync now</button>
+      <button class="w-btn" id="ws-flint">Switch to Flint</button>
+      <p class="w-hint">Switches this device back to the full Flint library and reader.</p>
+    </div>
+  </section>
 </div>
 
 <div id="onboard" class="screen ob" hidden>

@@ -139,12 +139,45 @@ export async function addBook(file) {
 }
 
 const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
+// Only one shelf sync runs at a time (two at once could upload the same book twice).
+let running = null, again = false;
+export function syncBooks(onChange) {
+  if (running) { again = true; return running; }
+  running = doSync(onChange).finally(() => {
+    running = null;
+    if (again) { again = false; syncBooks(onChange); }
+  });
+  return running;
+}
+const sha = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
 // Bring the shelf up to date with OneDrive: upload new books, download others' books.
-export async function syncBooks(onChange) {
+async function doSync(onChange) {
   let list = await shelf();
+  const listing = async () => {
+    const r = await g.req(`/me/drive/root:/${enc(dir)}:/children?$select=id,name,eTag,size,file&$top=500`);
+    if (r.status === 404) return [];
+    if (!r.ok) throw await g.err(r);
+    return (await r.json()).value.filter((x) => x.file && /\.epub$/i.test(x.name));
+  };
+  let remote = await listing();
   for (const b of list.filter((x) => x.pending)) {
     const buf = await bookFile(b.id);
     if (!buf) continue;
+    // Already in OneDrive (same name and size, same content)? Use it instead of uploading again.
+    const same = remote.find((x) => x.name.toLowerCase() === b.name.toLowerCase() && x.size === buf.byteLength);
+    if (same) {
+      try {
+        const { bytes } = await g.download(same.id);
+        if (await sha(bytes) === await sha(buf)) {
+          await db.put('blobs', { buf }, `book:${same.id}`);
+          await db.del('blobs', `book:${b.id}`);
+          Object.assign(b, { oldId: b.id, id: same.id, name: same.name, eTag: same.eTag, pending: false });
+          onChange?.({ renamed: [b.oldId, b.id] });
+          continue;
+        }
+      } catch { /* fall through to upload */ }
+    }
     const r = await g.req(`/me/drive/root:/${enc(`${dir}/${b.name}`)}:/content?@microsoft.graph.conflictBehavior=rename`, { method: 'PUT', headers: { 'Content-Type': 'application/epub+zip' }, body: buf });
     if (!r.ok) continue;
     const it = await r.json();
@@ -153,10 +186,7 @@ export async function syncBooks(onChange) {
     Object.assign(b, { oldId: b.id, id: it.id, name: it.name, eTag: it.eTag, pending: false });
     onChange?.({ renamed: [b.oldId, b.id] });
   }
-  const r = await g.req(`/me/drive/root:/${enc(dir)}:/children?$select=id,name,eTag,size,file&$top=500`);
-  if (r.status === 404) { await saveShelf(list); return list; }
-  if (!r.ok) throw await g.err(r);
-  const remote = (await r.json()).value.filter((x) => x.file && /\.epub$/i.test(x.name));
+  remote = await listing();
   const next = [];
   for (const it of remote) {
     const have = list.find((b) => b.id === it.id);
@@ -166,6 +196,26 @@ export async function syncBooks(onChange) {
       await db.put('blobs', { buf: bytes }, `book:${it.id}`);
       next.push(await describe(bytes, { id: it.id, name: it.name, eTag: it.eTag, added: have?.added || Date.now() }));
     } catch { if (have) next.push(have); }
+  }
+  // Exact duplicates in Flint's Books folder (same content): keep the first, remove the rest.
+  const bySize = new Map();
+  for (const b of next) { const it = remote.find((x) => x.id === b.id); if (it) { const k = it.size; if (!bySize.has(k)) bySize.set(k, []); bySize.get(k).push(b); } }
+  for (const group of bySize.values()) {
+    if (group.length < 2) continue;
+    const hashes = new Map();
+    for (const b of group.sort((x, y) => (x.added || 0) - (y.added || 0) || x.name.length - y.name.length)) {
+      const buf = await bookFile(b.id);
+      if (!buf) continue;
+      const h = await sha(buf);
+      if (!hashes.has(h)) { hashes.set(h, b); continue; }
+      const keep = hashes.get(h);
+      const del = await g.req(`/me/drive/items/${b.id}`, { method: 'DELETE' });
+      if (del.ok || del.status === 404) {
+        await db.del('blobs', `book:${b.id}`);
+        next.splice(next.indexOf(b), 1);
+        onChange?.({ renamed: [b.id, keep.id], merged: true });
+      }
+    }
   }
   for (const b of list) if (b.pending) next.push(b);
   for (const b of list) if (!b.pending && !next.some((x) => x.id === b.id)) await db.del('blobs', `book:${b.id}`);

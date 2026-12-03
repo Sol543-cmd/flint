@@ -263,6 +263,38 @@ If the document was changed somewhere else since Flint opened it, nothing is ove
 * **Into Obsidian:** **⋯ → Save highlights to Obsidian** creates a note in a vault folder you choose, with the book's details, highlights by chapter, locations and your notes. Saving again updates the same note, replacing only the highlights section, so anything you've written around it stays.
 * Flint reads DRM-free EPUBs. Books locked to Kindle, Kobo or Google Play can't be opened.
 
+## Flint – Write (writing mode)
+
+A quiet, iA Writer-style writing mode, switched on per device. Handy on an old phone with a Bluetooth keyboard.
+
+* **Turn it on:** Settings → **Flint – Write** → **Switch this device to Flint – Write**. The first time, pick the folder where new notes go. Only this device changes; your other devices stay in normal Flint.
+* **Dashboard:** search, recent notes, your vault's folders, and a big **+** for a new note. Tap a folder to see what's in it; pressing **+** inside a folder makes the new note there.
+* **New notes** ask for a name each time and show the folder they'll be saved in, with **Change** beside it. Left blank, the note is named with the date and time. New notes start blank.
+* **Editing works like Obsidian's live preview.** Bold, italics, highlights, links and other formatting show styled. Their symbols (`**`, `*`, `==`, `[[ ]]`) appear only while your cursor is on that word and disappear once you move on. Heading `#` marks and list markers show only on the line you're on. Existing notes open with the cursor at the end, ready to keep writing.
+* **Writing settings** (the settings icon, top right): the folder for new notes, font (IBM Plex Mono or any of Flint's reading fonts), text size, theme, typewriter scrolling (keeps the line you're writing in the middle of the screen), focus (dims everything but the current sentence or paragraph), and the word count (also hidden by tapping it).
+* **Keyboard:** Ctrl N new note · Ctrl O find a note · Ctrl F search (inside a note: find in it) · Esc back to the dashboard · Ctrl B / Ctrl I bold and italic · Ctrl Shift F focus on or off · Ctrl Z / Ctrl Y undo and redo · Ctrl click opens a `[[link]]`. Android hides the on-screen keyboard by itself while a Bluetooth keyboard is connected.
+* Notes save as you type, to the device first and then to OneDrive, the same way as Flint's editor. If the note changes on another device meanwhile, both sets of changes are merged.
+* **Back to Flint:** writing settings → **Switch to Flint**.
+
+## The Android app
+
+The Flint app for Android does the same as Flint in Chrome, with one important difference: **it stays signed in.** Microsoft limits a web page to 24 hours of sign-in, but a phone app keeps it for 90 days, renewed every time you use it, so in practice you sign in once.
+
+The app loads Flint from your GitHub Pages address, so every Flint update you upload reaches it automatically. You only install a new app file if the `android-app` folder changes.
+
+**One-time setup** (about 15 minutes). Do the steps in this order: uploading the files starts the build, and the key from step 2 needs to be in place first.
+
+1. **Tell Microsoft about the app:** at portal.azure.com, open **App registrations → Flint → Authentication → Add a platform → Mobile and desktop applications**. In **Custom redirect URIs**, enter `flintapp://auth` and select **Configure**. Keep the existing single-page application entry; Flint in Chrome still uses it.
+2. **Add the signing key** (this lets each new app file install over the old one): in your `flint` repository, open **Settings → Secrets and variables → Actions → New repository secret**. Name it `FLINT_KEYSTORE`, paste the entire contents of `flint-signing-key.txt` as the secret, and save. **Never upload `flint-signing-key.txt` itself to the repository**, and keep a copy somewhere safe.
+3. **Upload the files in two batches**, because GitHub takes at most 100 files per upload: first everything *except* the `android-app` and `.github` folders (95 files), then those two folders (33 files). The second batch starts the app build. If the `.github` folder doesn't show up in the repository afterwards (some computers hide folders whose names start with a dot), create the file by hand: **Add file → Create new file**, type `.github/workflows/android.yml` as the name, paste in the contents of that file from the zip, and commit.
+4. **Wait for the build:** the repository's **Actions** tab shows **Build Flint for Android** running. It takes about five minutes and ends with a green check. If it didn't start, select it and choose **Run workflow**.
+5. **Install it on the phone:** in Chrome on the phone, open `https://github.com/YOUR-USERNAME/flint/releases/latest/download/Flint.apk`. Open the downloaded file. Android asks to allow Chrome to install apps: allow it, then select **Install**. If Play Protect warns about an unknown app, choose **More details → Install anyway** (it's your own app, so Google hasn't reviewed it).
+6. **Open Flint** from the app drawer, select **Sign in with Microsoft**, and choose your vault. To make this phone a writing phone, go to Settings → **Switch this device to Flint – Write**.
+
+In the app, exports save to **Documents › Flint** on the phone, or open Android's share sheet if you chose Share. Printing and PDF only work in Chrome; in the app, use Word export instead. Sharing a book to Flint from another app also only works with Flint installed from Chrome.
+
+If your Flint address isn't the usual `https://YOUR-USERNAME.github.io/flint/` (a custom domain, say), add it under **Settings → Secrets and variables → Actions → Variables** as `FLINT_URL`, then run the build again.
+
 ## Built to last
 
 Flint is designed to keep working for years without maintenance:
@@ -279,7 +311,9 @@ The realistic long-term risks are on Microsoft's side, such as changes to sign-i
 
 ## Updating the app
 
-Upload the changed files to the same GitHub repository. If you change any file, also change the `VERSION` value at the top of `sw.js` so phones fetch the new version. It applies the next time the app is opened twice.
+Upload the changed files to the same GitHub repository. If you change any file, also change the `VERSION` value at the top of `sw.js` so phones fetch the new version. It applies the next time the app is opened twice. The Android app picks up these updates the same way, with no reinstall.
+
+The writing editor's source is in `src/editor.js`; it's bundled into `vendor/flintwrite.min.js`.
 
 ## Trying it on a computer first
 

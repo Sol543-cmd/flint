@@ -15,7 +15,15 @@ export function setClientId(id) {
 export const hasTokens = () => !!localStorage.getItem(K_TOKENS);
 export function signOut() { localStorage.removeItem(K_TOKENS); }
 
+// In the Flint Android app (Capacitor), sign-in runs as a native app: Microsoft sends the
+// browser back to flintapp://auth and the tokens are fetched natively, which gives the
+// long-lived sign-in phone apps get (a web page is limited to 24 hours).
+export const isNative = () => !!window.Capacitor?.isNativePlatform?.();
+export const NATIVE_REDIRECT = 'flintapp://auth';
+const native = (plugin, method, opts = {}) => window.Capacitor.nativePromise(plugin, method, opts);
+
 export function redirectUri() {
+  if (isNative()) return NATIVE_REDIRECT;
   return location.origin + location.pathname.replace(/index\.html$/, '');
 }
 
@@ -26,17 +34,46 @@ export async function login({ silent = false } = {}) {
   const verifier = b64url(rand(32));
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = b64url(rand(16));
-  sessionStorage.setItem('flint.pkce', JSON.stringify({ verifier, state, silent }));
+  if (isNative() && silent) return; // the app keeps its sign-in for months; nothing to do silently
+  (isNative() ? localStorage : sessionStorage).setItem('flint.pkce', JSON.stringify({ verifier, state, silent }));
   const p = new URLSearchParams({
     client_id: clientId(), response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES,
     code_challenge: challenge, code_challenge_method: 'S256', state, response_mode: 'query',
     prompt: silent ? 'none' : 'select_account',
   });
+  if (isNative()) { await native('Browser', 'open', { url: `${AUTH}/authorize?${p}`, presentationStyle: 'fullscreen' }); return; }
   location.assign(`${AUTH}/authorize?${p}`);
+}
+
+// The app: finish a sign-in when Android hands back flintapp://auth?code=…
+async function finishNative(url) {
+  if (!url || !url.startsWith(NATIVE_REDIRECT)) return null;
+  const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+  const saved = JSON.parse(localStorage.getItem('flint.pkce') || 'null');
+  localStorage.removeItem('flint.pkce');
+  try { await native('Browser', 'close'); } catch { /* already closed */ }
+  if (q.has('error')) throw new Error(q.get('error_description') || q.get('error'));
+  if (!saved || saved.state !== q.get('state')) throw new Error('Sign-in didn’t complete. Try signing in again.');
+  await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: saved.verifier, redirect_uri: NATIVE_REDIRECT });
+  return 'signed-in';
+}
+// Listen for the sign-in coming back while Flint is open; onDone runs after tokens are saved.
+export function listenNative(onDone, onError) {
+  if (!isNative()) return;
+  window.Capacitor.addListener('App', 'appUrlOpen', (e) => {
+    finishNative(e?.url).then((r) => { if (r) onDone(); }).catch((err) => onError?.(err));
+  });
 }
 
 // Returns 'signed-in', 'silent-failed', or null when the URL isn't a sign-in redirect.
 export async function handleRedirect() {
+  if (isNative()) {
+    // Android may have restarted the app to deliver the sign-in link.
+    let launch = null;
+    try { launch = (await native('App', 'getLaunchUrl'))?.url; } catch { /* none */ }
+    if (launch && localStorage.getItem('flint.pkce')) return finishNative(launch);
+    return null;
+  }
   const q = new URLSearchParams(location.search);
   if (!q.has('code') && !q.has('error')) return null;
   const saved = JSON.parse(sessionStorage.getItem('flint.pkce') || 'null');
@@ -52,14 +89,31 @@ export async function handleRedirect() {
 }
 
 async function tokenRequest(params) {
-  const r = await fetch(`${AUTH}/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const e = new Error(j.error_description || j.error || `Sign-in failed (${r.status})`);
+  let ok, status, j;
+  if (isNative()) {
+    // Native request: no browser Origin header, so Microsoft treats Flint as a phone app.
+    let res;
+    try {
+      res = await native('CapacitorHttp', 'request', {
+        url: `${AUTH}/token`, method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        data: { client_id: clientId(), scope: SCOPES, ...params },
+      });
+    } catch { const off = new Error('No connection to OneDrive.'); off.name = 'Offline'; throw off; }
+    status = res.status;
+    ok = status >= 200 && status < 300;
+    j = typeof res.data === 'string' ? (() => { try { return JSON.parse(res.data); } catch { return {}; } })() : (res.data || {});
+  } else {
+    const r = await fetch(`${AUTH}/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }),
+    });
+    ok = r.ok; status = r.status;
+    j = await r.json().catch(() => ({}));
+  }
+  if (!ok) {
+    const e = new Error(j.error_description || j.error || `Sign-in failed (${status})`);
     e.code = j.error;
     throw e;
   }

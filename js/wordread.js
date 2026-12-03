@@ -190,7 +190,7 @@ function el(xml, name, attrs = {}) {
 function isolate(xml, r, s, e) {
   const total = runChars(r);
   s = Math.max(0, Math.min(s, total)); e = Math.max(s, Math.min(e, total));
-  if (s === 0 && e === total) return r;
+  if (s === 0 && e === total) return [{ el: r, len: total, mid: true }];
   const make = (from, to) => {
     const n = r.cloneNode(false);
     const rPr = kid(r, 'rPr');
@@ -209,10 +209,10 @@ function isolate(xml, r, s, e) {
     }
     return n;
   };
-  const parts = [s > 0 && make(0, s), make(s, e), e < total && make(e, total)].filter(Boolean);
-  for (const p of parts) r.parentNode.insertBefore(p, r);
+  const parts = [s > 0 && { el: make(0, s), len: s }, { el: make(s, e), len: e - s, mid: true }, e < total && { el: make(e, total), len: total - e }].filter(Boolean);
+  for (const p of parts) r.parentNode.insertBefore(p.el, r);
   r.remove();
-  return parts[s > 0 ? 1 : 0];
+  return parts;
 }
 function setHighlight(xml, r, on) {
   let rPr = kid(r, 'rPr');
@@ -222,10 +222,31 @@ function setHighlight(xml, r, on) {
   const before = kids(rPr).find((c) => RPR_AFTER_HIGHLIGHT.includes(c.localName));
   rPr.insertBefore(el(xml, 'highlight', { val: 'yellow' }), before || null);
 }
-// segs: [{ k, s, e }] in document order. Returns the isolated runs.
+// A run on screen may already have been split by an earlier highlight (without re-drawing),
+// so each screen run maps to one or more parts: [{ el, from, to }].
+function partsOf(d, k) {
+  const x = d.runs[k];
+  if (!x) return [];
+  return Array.isArray(x) ? x : [{ el: x, from: 0, to: runChars(x) }];
+}
+// segs: [{ k, s, e }] in document order. Returns the runs that now hold exactly that text.
 function isolateSegs(d, segs) {
-  const runs = segs.map((g) => ({ g, r: d.runs[g.k] }));
-  return runs.map(({ g, r }) => isolate(d.xml, r, g.s, g.e));
+  const out = [];
+  for (const g of segs) {
+    const next = [];
+    for (const p of partsOf(d, g.k)) {
+      const a = Math.max(g.s, p.from), b = Math.min(g.e, p.to);
+      if (a >= b) { next.push(p); continue; }
+      let off = p.from;
+      for (const q of isolate(d.xml, p.el, a - p.from, b - p.from)) {
+        next.push({ el: q.el, from: off, to: off + q.len });
+        if (q.mid) out.push(q.el);
+        off += q.len;
+      }
+    }
+    d.runs[g.k] = next;
+  }
+  return out;
 }
 export function snapshot(d) {
   return { doc: serialize(d.xml), comments: d.commentsXml ? serialize(d.commentsXml) : null };
@@ -239,7 +260,7 @@ export function highlight(d, segs, on = true) {
   for (const r of isolateSegs(d, segs)) setHighlight(d.xml, r, on);
 }
 export function unhighlightRuns(d, ks) {
-  for (const k of ks) if (d.runs[k]) setHighlight(d.xml, d.runs[k], false);
+  for (const k of ks) for (const p of partsOf(d, k)) setHighlight(d.xml, p.el, false);
 }
 export function addComment(d, segs, text, author) {
   const runs = isolateSegs(d, segs);

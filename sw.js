@@ -1,6 +1,6 @@
 // Offline support: keeps the app itself available without a connection.
 // Notes live in IndexedDB (see js/db.js); this only caches the app files.
-const VERSION = 'flint-21';
+const VERSION = 'flint-22';
 const SHELL = [
   './',
   'index.html',
@@ -26,6 +26,7 @@ const SHELL = [
   'js/bible.js',
   'js/books.js',
   'js/wordread.js',
+  'js/write.js',
   'vendor/jszip.min.js',
   'vendor/purify.min.js',
   'icons/flint-mark.svg',

@@ -12,6 +12,7 @@ import { buildDocx } from './docxexport.js';
 import * as bk from './books.js';
 import * as wr from './wordread.js';
 import * as fd from './flintdata.js';
+import * as wm from './write.js';
 import { Listener, buildSentences, supported as ttsSupported, voices as ttsVoices } from './listen.js';
 
 const $ = (s) => document.querySelector(s);
@@ -50,6 +51,8 @@ const DEFAULTS = {
   listenRate: 1, listenVoice: '', dataSync: 'on', columns: 'auto',
   fnMode: 'popup', fullscreen: 'kindle', eink: 'auto', autoHighlight: 'on', bible: 'esv', templateId: '', bookNotesFolder: null,
   scripture: 'on', logosMode: 'app', bibleVersion: '',
+  // Flint – Write (this device only)
+  mode: 'flint', writeFolder: null, wFont: 'plex', wSize: 'm', wTheme: 'auto', wType: 'on', wFocusOn: 'off', wFocus: 'paragraph', wCount: 'on',
 };
 const P = { ...DEFAULTS, ...store.get('prefs', {}) };
 if (P.fullscreen === 'on') P.fullscreen = 'kindle';
@@ -175,6 +178,7 @@ const popOv = () => new Promise((res) => { if (!S.ov.length) return res(); popWa
 function dropAllOv() { while (S.ov.length) OV[S.ov.pop()].hide(); updateScrim(); }
 
 window.addEventListener('popstate', (e) => {
+  if (wm.active() && !$('#write').hidden) { wm.onPop(e.state); return; }
   if (S.ov.length) {
     OV[S.ov.pop()].hide();
     updateScrim();
@@ -1082,12 +1086,7 @@ function bindReader() {
       try { await navigator.clipboard.writeText(h.excerpt); toast('Copied.'); } catch { toast('Copying isn’t allowed here.'); }
       return;
     }
-    if (act === 'hl') {
-      // Hide the bar at once; do the work right after the screen updates.
-      $('#hlPop').hidden = true;
-      setTimeout(() => { if (addHighlight({ quiet: true })) showAfterPop(); }, 0);
-      return;
-    }
+    if (act === 'hl') { addHighlight({ quiet: true }); return; }
     if (act === 'note') return addHighlight({ thenNote: true });
     if (act === 'remove') return removeHighlight();
     if (act === 'doccomment') { const m = R.popMark; hidePop(); if (m) commentOnMark(m); return; }
@@ -1261,6 +1260,11 @@ function sameRender(a, b, delta) {
   return x.textContent.replace(/\s/g, '') === y.textContent.replace(/\s/g, '') && y.querySelectorAll('mark').length === x.querySelectorAll('mark').length + delta;
 }
 
+// Run work right after the screen has shown the change (e-ink screens get a little longer).
+const later = (fn) => requestAnimationFrame(() => setTimeout(fn, isEink() ? 150 : 30));
+
+// Highlight the selection: it appears at once and the bar goes away; saving it into the
+// note happens a moment later in the background, while you keep reading.
 function addHighlight({ thenNote = false, quiet = false } = {}) {
   if (R.doc) { addDocHighlight({ thenNote }); return null; }
   if (R.book) return addBookHighlight({ thenNote, quiet });
@@ -1272,40 +1276,48 @@ function addHighlight({ thenNote = false, quiet = false } = {}) {
   const content = $('#rdContent');
   const pieces = selectedPieces(range, content).filter((p) => /[\p{L}\p{N}]/u.test(p.text));
   if (!pieces.length) { hidePop(); toast('Select text in this note to highlight it.'); return null; }
-  let src = n.local;
-  const edits = [];
-  for (const p of pieces) {
-    const slice = lineSlice(src, p.block);
-    const norm = normalize(p.text).trim();
-    const blockNorm = normalize(p.blockText);
-    const at = normalize(p.before + p.text.match(/^\s*/)[0]).length;
-    const occ = occurrences(blockNorm, norm);
-    const plan = planHighlight(slice.text, p.text, Math.max(0, occ.filter((x) => x < at).length), occ.length);
-    if (plan.error) { hidePop(); toast(plan.error, 3500); return null; }
-    if (!sameRender(slice.text, plan.text, 1)) { hidePop(); toast('Flint couldn’t highlight that spot without changing other text.', 3500); return null; }
-    edits.push({ base: slice.base, oldLen: slice.text.length, text: plan.text, start: slice.base + plan.start, seg: p.segs });
-  }
-  for (const ed of [...edits].sort((a, b) => b.base - a.base)) src = src.slice(0, ed.base) + ed.text + src.slice(ed.base + ed.oldLen);
-  const prev = n.local;
+  const excerpt = normalize(pieces.map((p) => p.text).join(' ')).trim();
+  // 1. Show it now.
+  const marks = pieces.flatMap((p) => wrapSegs(p.segs));
   sel.removeAllRanges();
   hidePop();
-  const marks = edits.flatMap((ed) => wrapSegs(ed.seg));
-  sy.editLocal(n.id, src);
-  // Starts shift by the "==" pairs added before them.
-  const hs = listHighlights(src);
-  const starts = edits.map((ed) => ed.start + 4 * edits.filter((o) => o.base < ed.base).length).sort((a, b) => a - b);
-  const made = starts.map((st) => hs.find((h) => h.start === st)).filter(Boolean).map((h) => ({ noteId: n.id, text: h.text, occ: h.occ }));
-  decorateMarks();
-  R.lastHl = { noteId: n.id, prev, next: src, made, marks, excerpt: normalize(pieces.map((p) => p.text).join(' ')).trim() };
-  if (thenNote && made[0]) { openNoteEditor(made[0]); return R.lastHl; }
-  if (!quiet) toast('Highlighted.');
-  return R.lastHl;
+  // 2. Save it into the note in the background.
+  later(() => {
+    const fail = (msg) => { unwrapMarks(marks); decorateMarks(); toast(msg, 3500); };
+    const now = V.notes.get(n.id);
+    if (!now) return;
+    let src = now.local;
+    const edits = [];
+    for (const p of pieces) {
+      const slice = lineSlice(src, p.block);
+      const norm = normalize(p.text).trim();
+      const blockNorm = normalize(p.blockText);
+      const at = normalize(p.before + p.text.match(/^\s*/)[0]).length;
+      const occ = occurrences(blockNorm, norm);
+      const plan = planHighlight(slice.text, p.text, Math.max(0, occ.filter((x) => x < at).length), occ.length);
+      if (plan.error) return fail(plan.error);
+      if (!sameRender(slice.text, plan.text, 1)) return fail('Flint couldn’t highlight that spot without changing other text.');
+      edits.push({ base: slice.base, oldLen: slice.text.length, text: plan.text, start: slice.base + plan.start });
+    }
+    for (const ed of [...edits].sort((a, b) => b.base - a.base)) src = src.slice(0, ed.base) + ed.text + src.slice(ed.base + ed.oldLen);
+    const prev = now.local;
+    sy.editLocal(n.id, src);
+    const hs = listHighlights(src);
+    const starts = edits.map((ed) => ed.start + 4 * edits.filter((o) => o.base < ed.base).length).sort((a, b) => a - b);
+    const made = starts.map((st) => hs.find((h) => h.start === st)).filter(Boolean).map((h) => ({ noteId: n.id, text: h.text, occ: h.occ }));
+    decorateMarks();
+    R.lastHl = { noteId: n.id, prev, next: src, made, marks, excerpt };
+    if (thenNote && made[0]) openNoteEditor(made[0]);
+    else if (!quiet) toast('Highlighted.');
+    else if (!isEink()) showAfterPop();
+  });
+  return { pending: true };
 }
 
 function undoHighlight() {
   const h = R.lastHl;
   if (h?.doc) { hidePop(); undoDoc(h); return; }
-  if (h?.bookKey) { hidePop(); fd.remove('bookHl', h.bookKey); R.lastHl = null; reloadChapter(); toast('Highlight undone.'); return; }
+  if (h?.bookKey) { hidePop(); fd.remove('bookHl', h.bookKey); unwrapMarks($$(`#rdContent mark[data-bh="${CSS.escape(h.bookKey)}"]`)); R.marks = (R.marks || []).filter((x) => x.key !== h.bookKey); R.lastHl = null; return; }
   const n = cur();
   hidePop();
   if (!h || !n || n.id !== sy.resolveId(h.noteId)) return;
@@ -1344,8 +1356,8 @@ async function removeHighlight() {
     const ann = info && findAnn(R.id, info.text, info.occ);
     if (ann) { const ok = await ask({ label: 'Remove this highlight?', input: false, ok: 'Remove', hint: 'Your note on it will be deleted too.' }); if (!ok) return; fd.remove('notes', ann.key); }
     fd.remove('bookHl', key);
-    reloadChapter();
-    toast('Highlight removed.');
+    unwrapMarks($$(`#rdContent mark[data-bh="${CSS.escape(key)}"]`));
+    R.marks = (R.marks || []).filter((x) => x.key !== key);
     return;
   }
   const n = cur();
@@ -1800,6 +1812,7 @@ function applyPrintStyle(root) {
 }
 
 async function printJob(j) {
+  if (auth.isNative()) { toast('Printing and PDF aren’t available in the Android app. Export as Word instead, or print from Flint in Chrome.', 5000); return; }
   const root = $('#printRoot');
   root.innerHTML = '';
   if (j.title) root.append(Object.assign(document.createElement('h1'), { className: 'p-title', textContent: j.title }));
@@ -1857,7 +1870,24 @@ async function runJob() {
   } catch (e) { console.error(e); toast(e.message || 'Couldn’t make that file.', 4500); }
 }
 
+const blobToBase64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
+// The Android app can't download files the way a browser does, so it uses its own file and share tools.
+async function deliverNative(blob, filename) {
+  const cap = (p, m, o) => window.Capacitor.nativePromise(p, m, o);
+  const data = await blobToBase64(blob);
+  if (P.exportTo !== 'share') {
+    try {
+      await cap('Filesystem', 'writeFile', { path: `Flint/${filename}`, data, directory: 'DOCUMENTS', recursive: true });
+      toast(`Saved “${filename}” in Documents › Flint.`, 3500);
+      return;
+    } catch (e) { console.warn('Documents', e); }
+  }
+  const w = await cap('Filesystem', 'writeFile', { path: filename, data, directory: 'CACHE', recursive: true });
+  try { await cap('Share', 'share', { title: filename, files: [w.uri] }); } catch (e) { if (!/cancel/i.test(e?.message || '')) toast('Couldn’t share that file.'); }
+}
+
 async function deliverFile(blob, filename) {
+  if (auth.isNative()) return deliverNative(blob, filename);
   const file = new File([blob], filename, { type: blob.type });
   if (P.exportTo === 'share' && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === 'AbortError') return; }
@@ -2148,6 +2178,14 @@ function loadDocReader({ frac = 0 } = {}) {
   setFrac(frac, false);
 }
 const reloadDoc = () => loadDocReader({ frac: readerFrac() });
+// The on-screen element for a whole Word run (an inner <mark> from a fresh highlight
+// carries the same run number, so step out to the outermost one).
+function runEl(node) {
+  let el = (node.nodeType === 1 ? node : node.parentElement)?.closest('[data-r]');
+  while (el?.parentElement?.closest('[data-r]')) el = el.parentElement.closest('[data-r]');
+  return el;
+}
+const textBefore = (root, target) => { let n = 0; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); while (w.nextNode()) { const t = w.currentNode; if (t === target || (target.nodeType === 1 && target.contains(t))) break; if (!t.parentElement.closest('sup.footnote-ref')) n += t.data.length; } return n; };
 // The selection as Word runs: [{ k, s, e }] (run number, character range within it).
 function docSegs() {
   const sel = getSelection();
@@ -2160,14 +2198,12 @@ function docSegs() {
   while (w.nextNode()) {
     const t = w.currentNode;
     if (!range.intersectsNode(t) || t.parentElement.closest('sup.footnote-ref')) continue;
-    const span = t.parentElement.closest('[data-r]');
+    const span = runEl(t);
     if (!span || !content.contains(span) || span.closest('section.footnotes')) continue;
     const s = t === range.startContainer ? range.startOffset : 0;
     const e = t === range.endContainer ? range.endOffset : t.data.length;
     if (e <= s) continue;
-    let base = 0;
-    const sw = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
-    while (sw.nextNode()) { if (sw.currentNode === t) break; if (!sw.currentNode.parentElement.closest('sup.footnote-ref')) base += sw.currentNode.data.length; }
+    const base = textBefore(span, t);
     const k = Number(span.dataset.r);
     const cur = map.get(k);
     if (cur) cur.e = base + e; else map.set(k, { k, s: base + s, e: base + e });
@@ -2176,13 +2212,16 @@ function docSegs() {
 }
 const spanLen = (el) => { let n = 0; const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); while (w.nextNode()) if (!w.currentNode.parentElement.closest('sup.footnote-ref')) n += w.currentNode.data.length; return n; };
 // A highlight can be several runs in a row; treat neighbouring marks as one.
+// One highlight can be several marks in a row; marks belong together only when nothing
+// but spaces lies between them.
 function markGroup(mark) {
   const marks = $$('#rdContent mark[data-r]');
   const i = marks.indexOf(mark);
   if (i < 0) return [mark];
+  const joined = (x, y) => { const r = document.createRange(); r.setStartAfter(x); r.setEndBefore(y); return !r.toString().trim(); };
   let a = i, b = i;
-  while (a > 0 && Number(marks[a - 1].dataset.r) === Number(marks[a].dataset.r) - 1) a--;
-  while (b < marks.length - 1 && Number(marks[b + 1].dataset.r) === Number(marks[b].dataset.r) + 1) b++;
+  while (a > 0 && joined(marks[a - 1], marks[a])) a--;
+  while (b < marks.length - 1 && joined(marks[b], marks[b + 1])) b++;
   return marks.slice(a, b + 1);
 }
 let docQueue = Promise.resolve();
@@ -2217,23 +2256,53 @@ function saveDoc(snap) {
   docQueue = docQueue.then(run);
   return docQueue;
 }
+// Mark text on screen inside a Word document (each text piece in its own <mark>).
+function markDocSegsOnScreen() {
+  const sel = getSelection();
+  const range = sel.getRangeAt(0);
+  const root = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const todo = [];
+  while (w.nextNode()) {
+    const t = w.currentNode;
+    if (!range.intersectsNode(t) || t.parentElement.closest('sup.footnote-ref, mark')) continue;
+    const span = t.parentElement.closest('[data-r]');
+    if (!span || span.closest('section.footnotes')) continue;
+    const s0 = t === range.startContainer ? range.startOffset : 0;
+    const e0 = t === range.endContainer ? range.endOffset : t.data.length;
+    if (e0 > s0 && t.data.slice(s0, e0).trim()) todo.push({ t, s0, e0, k: span.dataset.r });
+  }
+  return todo.map(({ t, s0, e0, k }) => {
+    let x = t;
+    if (s0 > 0) x = x.splitText(s0);
+    if (e0 - s0 < x.data.length) x.splitText(e0 - s0);
+    const m = document.createElement('mark');
+    m.dataset.r = k;
+    x.replaceWith(m);
+    m.append(x);
+    return m;
+  });
+}
 function addDocHighlight({ thenNote = false } = {}) {
   const D = R.doc;
   const segs = docSegs();
   const excerpt = normalize(getSelection().toString()).trim();
+  if (!segs.length) { getSelection().removeAllRanges(); hidePop(); toast('Select text in the document to highlight it.'); return; }
+  if (!navigator.onLine) { getSelection().removeAllRanges(); hidePop(); toast('Saving to a Word document needs an internet connection.'); return; }
+  if (thenNote) { getSelection().removeAllRanges(); hidePop(); R.pendingDocSegs = segs; openDocComment(excerpt); return; }
+  // Show it now…
+  const marks = markDocSegsOnScreen();
   getSelection().removeAllRanges();
   hidePop();
-  if (!segs.length) { toast('Select text in the document to highlight it.'); return; }
-  if (!navigator.onLine) { toast('Saving to a Word document needs an internet connection.'); return; }
-  if (thenNote) { R.pendingDocSegs = segs; openDocComment(excerpt); return; }
-  const snap = wr.snapshot(D.d);
-  wr.highlight(D.d, segs, true);
-  reloadDoc();
-  R.lastHl = { doc: true, snap, excerpt, made: [] };
-  R.popMode = 'after';
-  popButtons([['undo', 'x', 'Undo'], ['copy', 'copy', 'Copy']]);
-  placePop();
-  saveDoc(snap);
+  // …and write it into the document in the background.
+  later(() => {
+    if (R.doc !== D) return;
+    const snap = wr.snapshot(D.d);
+    wr.highlight(D.d, segs, true);
+    R.lastHl = { doc: true, snap, excerpt, made: [], marks };
+    if (!isEink()) { R.popMode = 'after'; popButtons([['undo', 'x', 'Undo'], ['copy', 'copy', 'Copy']]); placePop(); }
+    saveDoc(snap).then((ok) => { if (!ok) unwrapMarks(marks); });
+  });
 }
 function undoDoc(h) {
   const D = R.doc;
@@ -2247,10 +2316,20 @@ function undoDoc(h) {
 function removeDocHighlight(mark) {
   const D = R.doc;
   if (!navigator.onLine) { toast('Saving to a Word document needs an internet connection.'); return; }
-  const snap = wr.snapshot(D.d);
-  wr.unhighlightRuns(D.d, markGroup(mark).map((m) => Number(m.dataset.r)));
-  reloadDoc();
-  saveDoc(snap);
+  const group = markGroup(mark);
+  const ks = [...new Set(group.map((m) => Number(m.dataset.r)))];
+  // Show it now…
+  for (const m of group) {
+    if (m.parentElement?.closest('[data-r]')) unwrapMarks([m]);
+    else { const sp = document.createElement('span'); sp.dataset.r = m.dataset.r; while (m.firstChild) sp.append(m.firstChild); m.replaceWith(sp); }
+  }
+  // …and save it in the background.
+  later(() => {
+    if (R.doc !== D) return;
+    const snap = wr.snapshot(D.d);
+    wr.unhighlightRuns(D.d, ks);
+    saveDoc(snap);
+  });
 }
 function openDocComment(excerpt) {
   NE.doc = true;
@@ -2263,7 +2342,7 @@ function openDocComment(excerpt) {
 }
 function commentOnMark(mark) {
   const group = markGroup(mark);
-  R.pendingDocSegs = group.map((m) => ({ k: Number(m.dataset.r), s: 0, e: spanLen(m) }));
+  R.pendingDocSegs = group.map((m) => { const run = runEl(m); const s0 = run === m ? 0 : textBefore(run, m); return { k: Number(m.dataset.r), s: s0, e: s0 + spanLen(m) }; });
   openDocComment(normalize(group.map((m) => m.textContent).join('')).trim());
 }
 async function saveDocComment(text) {
@@ -2444,7 +2523,7 @@ function markBookHighlights() {
 function addBookHighlight({ thenNote = false, quiet = false } = {}) {
   const sel = getSelection();
   if (sel.isCollapsed) return null;
-  const shown = sel.toString().replace(/[ \t]*\n[\s]*/g, '\n').trim();
+  const selText = sel.toString().replace(/[ \t]*\n[\s]*/g, '\n').trim();
   const range = sel.getRangeAt(0);
   const content = $('#rdContent');
   const A = document.createTextNode('\uE000'), B = document.createTextNode('\uE001');
@@ -2452,9 +2531,10 @@ function addBookHighlight({ thenNote = false, quiet = false } = {}) {
   const r1 = range.cloneRange(); r1.collapse(true); r1.insertNode(A);
   const full = textNodes(content).text;
   A.remove(); B.remove(); content.normalize();
+  const shown = full.slice(full.indexOf('\uE000') + 1, full.indexOf('\uE001')).trim();
   sel.removeAllRanges();
   hidePop();
-  let i = full.indexOf('\uE000'), j = full.indexOf('\uE001');
+  const i = full.indexOf('\uE000'), j = full.indexOf('\uE001');
   if (i < 0 || j <= i) return null;
   let raw = full.slice(i + 1, j);
   const lead = raw.length - raw.trimStart().length;
@@ -2464,12 +2544,19 @@ function addBookHighlight({ thenNote = false, quiet = false } = {}) {
   const at = i + lead;
   const occ = occurrences(plain, raw).filter((x) => x < at).length;
   const key = crypto.randomUUID();
-  fd.put('bookHl', key, { book: R.book.id, idx: R.book.idx, text: raw, show: shown || raw, occ, at, len: plain.length, created: Date.now() });
-  reloadChapter();
+  // Show it now…
+  const marks = wrapRange(content, at, at + raw.length, key);
+  if (marks[0]) R.marks.push({ mark: marks[0], key, text: normalize(raw).trim(), occ });
   const made = [{ noteId: R.id, text: normalize(raw).trim(), occ }];
-  R.lastHl = { bookKey: key, made, excerpt: normalize(raw).trim() };
-  if (thenNote) { openNoteEditor(made[0]); return R.lastHl; }
-  if (!quiet) toast('Highlighted.');
+  R.lastHl = { bookKey: key, made, excerpt: normalize(raw).trim(), marks };
+  // …and save it in the background.
+  const rec = { book: R.book.id, idx: R.book.idx, text: raw, show: selText || shown || raw, occ, at, len: plain.length, created: Date.now() };
+  later(() => {
+    fd.put('bookHl', key, rec, { quiet: true });
+    if (thenNote) openNoteEditor(made[0]);
+    else if (!quiet) toast('Highlighted.');
+    else if (!isEink()) showAfterPop();
+  });
   return R.lastHl;
 }
 async function followEpubLink(a) {
@@ -2532,10 +2619,11 @@ async function syncBooksNow() {
   try { await bk.syncBooks(onBooksChange); } catch (e) { console.warn('Books sync', e); }
   await refreshShelf();
 }
-function onBooksChange({ renamed } = {}) {
+function onBooksChange({ renamed, merged } = {}) {
   if (!renamed) return;
   const [from, to] = renamed.map((x) => `book:${x}`);
-  const p = fd.get('pos', from); if (p) { fd.put('pos', to, { f: p.f }, { quiet: true }); fd.remove('pos', from); }
+  const p = fd.get('pos', from);
+  if (p) { if (!merged || !fd.get('pos', to)) { const { u, ...rest } = p; fd.put('pos', to, rest, { quiet: true }); } fd.remove('pos', from); }
   if (store.get('last', '') === from) store.set('last', to);
   S.recent = S.recent.map((x) => (x === from ? to : x)); store.set('recent', S.recent);
   for (const r of fd.all('bookHl')) if (r.book === renamed[0]) { const { key, u, ...rest } = r; fd.put('bookHl', key, { ...rest, book: renamed[1] }, { quiet: true }); }
@@ -3213,6 +3301,7 @@ async function commitTitle() {
 function exportBackup() {
   const d = new Date();
   const data = { app: 'flint', version: 2, saved: d.toISOString(), prefs: P, flint: fd.snapshot(), recent: S.recent, last: store.get('last', '') };
+  if (auth.isNative()) { deliverNative(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `flint-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   a.download = `flint-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
@@ -3442,6 +3531,7 @@ function bindSettings() {
   $('#setOpen').onchange = (e) => { P.openIn = e.target.value; savePrefs(); };
   $('#setClose').onclick = () => popOv();
   $('#setSyncNow').onclick = async () => { await sy.sync(); fillSettings(); toast(statusMessage()); };
+  $('#setWrite').onclick = async () => { await popOv(); wm.enter({ setup: P.writeFolder == null }); };
   $('#setReset').onclick = async () => {
     const ok = await ask({ label: 'Remove the offline copy?', input: false, ok: 'Remove and download again', hint: 'Notes are removed from this phone only, then downloaded again from OneDrive.' });
     if (!ok) return;
@@ -3609,6 +3699,7 @@ async function browse(crumbs) {
 }
 function showApp() {
   $('#onboard').hidden = true;
+  if (P.mode === 'write') { wm.enter(); renderSync(); return; }
   $('#app').hidden = false;
   showHome('replace');
   renderSync();
@@ -3991,11 +4082,17 @@ function migrateLocalData() {
 async function start() {
   applyPrefs();
   bind();
+  wm.init({
+    P, savePrefs, fonts: FONTS, toast, ago, store,
+    showFlint: () => { $('#app').hidden = false; applyPrefs(); showHome('replace'); renderSync(); },
+  });
   // Check for a new version of Flint every time it opens, skipping the browser's file cache.
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
   let redirect = null;
   try { redirect = await auth.handleRedirect(); } catch (e) { setTimeout(() => toast(e.message, 6000), 300); }
+  // In the Android app, sign-in comes back through a link; start over once it's done.
+  auth.listenNative(() => location.reload(), (e) => toast(e.message, 6000));
   await sy.loadLocal();
   await fd.load();
   migrateLocalData();
