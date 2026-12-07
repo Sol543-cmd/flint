@@ -4,12 +4,14 @@
   "private": true,
   "description": "The Flint Android app: loads Flint from your GitHub Pages site and keeps you signed in to OneDrive.",
   "dependencies": {
+    "@capacitor-community/keep-awake": "7.1.0",
     "@capacitor/android": "7.6.10",
     "@capacitor/app": "7.1.2",
     "@capacitor/browser": "7.0.5",
     "@capacitor/cli": "7.6.10",
     "@capacitor/core": "7.6.10",
     "@capacitor/filesystem": "7.1.9",
-    "@capacitor/share": "7.0.4"
+    "@capacitor/share": "7.0.4",
+    "@capacitor/status-bar": "7.0.6"
   }
 }
