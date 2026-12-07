@@ -66,6 +66,38 @@ class Check extends WidgetType {
   }
   ignoreEvent() { return false; }
 }
+// The start of a list line (indent, bullet or number or checkbox, and the space after it),
+// drawn as one piece exactly `width` characters wide, so wrapped text lines up under the text.
+class ListPrefix extends WidgetType {
+  constructor(kind, label, cols, width, checkPos, on) { super(); Object.assign(this, { kind, label, cols, width, checkPos, on }); }
+  eq(o) { return o.kind === this.kind && o.label === this.label && o.cols === this.cols && o.width === this.width && o.checkPos === this.checkPos && o.on === this.on; }
+  toDOM(view) {
+    const s = document.createElement('span');
+    s.className = `fw-lp fw-lp-${this.kind}`;
+    s.style.width = `${this.width}ch`;
+    s.style.paddingLeft = `${this.cols}ch`;
+    if (this.kind === 'task') {
+      const b = document.createElement('input');
+      b.type = 'checkbox';
+      b.className = 'fw-check';
+      b.checked = this.on;
+      b.setAttribute('aria-label', this.on ? 'Done' : 'Not done');
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        view.dispatch({ changes: { from: this.checkPos, to: this.checkPos + 1, insert: this.on ? ' ' : 'x' } });
+      });
+      s.append(b);
+    } else s.textContent = this.label;
+    return s;
+  }
+  ignoreEvent(e) { return e.type !== 'mousedown' && e.type !== 'click' ? true : !(e.target instanceof HTMLInputElement) ? false : true; }
+}
+// A list line: indent, marker (- * + or 1. 1)), at least one space, and an optional [ ] checkbox.
+const LIST_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[([ xX])\](?:[ \t]+|$))?/;
+const colsOf = (ws) => { let c = 0; for (const ch of ws) c = ch === '\t' ? c + 4 - (c % 4) : c + 1; return c; };
+const isListText = (t) => LIST_RE.test(t);
+
 class Rule extends WidgetType {
   eq() { return true; }
   toDOM() { const s = document.createElement('span'); s.className = 'fw-hr'; return s; }
@@ -103,6 +135,7 @@ function buildPreview(view) {
   const deco = [];
   const add = (from, to, d) => { if (to > from || d.point) deco.push(d.range(from, to)); };
   const tree = syntaxTree(state);
+  const codeLines = new Set();
   for (const { from, to } of view.visibleRanges) {
     tree.iterate({
       from, to,
@@ -115,6 +148,7 @@ function buildPreview(view) {
           return;
         }
         if (name === 'HeaderMark') {
+          if (/^Setext/.test(node.node.parent?.name || '')) return;
           if (!onLine && state.doc.sliceString(node.to, node.to + 1) === ' ') add(node.from, node.to + 1, hide);
           else deco.push(mk('fw-mark').range(node.from, node.to));
           return;
@@ -128,28 +162,15 @@ function buildPreview(view) {
           else deco.push(mk('fw-mark').range(node.from, node.to));
           return;
         }
-        if (name === 'ListMark') {
-          const ch = state.doc.sliceString(node.from, node.to);
-          const isTask = /^\s?\[[ xX]\]/.test(state.doc.sliceString(node.to, node.to + 5));
-          if (/^[-*+]$/.test(ch) && !onLine && !isTask) add(node.from, node.to, bullet);
-          else if (/^[-*+]$/.test(ch) && !onLine && isTask) add(node.from, node.to + 1, hide);
-          else deco.push(mk('fw-mark').range(node.from, node.to));
-          return;
-        }
-        if (name === 'TaskMarker') {
-          const on = /x/i.test(state.doc.sliceString(node.from, node.to));
-          if (!onLine) add(node.from, node.to, Decoration.replace({ widget: new Check(on, node.from) }));
-          if (on) deco.push(lineDeco('fw-done').range(line.from));
-          return;
-        }
         if (name === 'HorizontalRule') {
           if (!onLine) add(node.from, node.to, Decoration.replace({ widget: new Rule() }));
           return;
         }
-        if (name === 'FencedCode' || name === 'CodeBlock') {
-          for (let n = line.number; n <= state.doc.lineAt(node.to).number; n++) deco.push(lineDeco('fw-codeblock').range(state.doc.line(n).from));
+        if (name === 'FencedCode') {
+          for (let n = line.number; n <= state.doc.lineAt(node.to).number; n++) { codeLines.add(n); deco.push(lineDeco('fw-codeblock').range(state.doc.line(n).from)); }
           return false;
         }
+        if (name === 'CodeBlock' || name === 'SetextHeading1' || name === 'SetextHeading2') return undefined;
         if (MARKS[name]) {
           deco.push(MARKS[name].range(node.from, node.to));
           const active = touches(sel, node.from, node.to);
@@ -188,6 +209,36 @@ function buildPreview(view) {
       },
     });
   }
+  // Line by line: lists and the space that marks a new paragraph.
+  for (const { from, to } of view.visibleRanges) {
+    for (let pos = from; pos <= to;) {
+      const line = state.doc.lineAt(pos);
+      pos = line.to + 1;
+      if (codeLines.has(line.number)) continue;
+      const prev = line.number > 1 ? state.doc.line(line.number - 1) : null;
+      const m = LIST_RE.exec(line.text);
+      // A little extra space above each new line, so lines read as paragraphs (nothing is added to the note).
+      if (prev && prev.text.trim() && !codeLines.has(prev.number) && !(m && isListText(prev.text))) deco.push(lineDeco('fw-gap').range(line.from));
+      if (!m) continue;
+      const ws = m[1], marker = m[2], task = !!m[4];
+      const cols = colsOf(ws);
+      const end = line.from + m[0].length;
+      // Raw symbols show only while the cursor is inside them; right after them, the bullet shows.
+      const inside = sel.ranges.some((r) => r.from < end && r.to >= line.from && !(r.empty && r.from === end));
+      const ordered = /\d/.test(marker);
+      let width;
+      if (inside) {
+        width = cols + (m[0].length - ws.length);
+        deco.push(mk('fw-mark').range(line.from + ws.length, line.from + ws.length + marker.length));
+      } else {
+        const kind = task ? 'task' : ordered ? 'num' : 'bullet';
+        width = cols + (task ? 3 : ordered ? marker.length + 1 : 2);
+        const checkPos = task ? line.from + m[0].indexOf('[') + 1 : -1;
+        deco.push(Decoration.replace({ widget: new ListPrefix(kind, ordered ? marker : '•', cols, width, checkPos, task && /x/i.test(m[5])) }).range(line.from, end));
+      }
+      deco.push(Decoration.line({ class: `fw-li${task && /x/i.test(m[5]) ? ' fw-done' : ''}`, attributes: { style: `padding-left:${width}ch;text-indent:-${width}ch` } }).range(line.from));
+    }
+  }
   deco.sort((a, b) => a.from - b.from || a.value.startSide - b.value.startSide);
   const b = new RangeSetBuilder();
   let lastTo = -1;
@@ -214,11 +265,9 @@ const preview = ViewPlugin.fromClass(class {
 function focusRange(state, kind) {
   const head = state.selection.main.head;
   const doc = state.doc;
-  let a = doc.lineAt(head).number, b = a;
-  if (!doc.line(a).text.trim()) return { from: doc.line(a).from, to: doc.line(a).to };
-  while (a > 1 && doc.line(a - 1).text.trim()) a--;
-  while (b < doc.lines && doc.line(b + 1).text.trim()) b++;
-  const from = doc.line(a).from, to = doc.line(b).to;
+  // Each line is a paragraph: Enter starts a new one, and the finished line dims.
+  const cur = doc.lineAt(head);
+  const from = cur.from, to = cur.to;
   if (kind !== 'sentence') return { from, to };
   const text = doc.sliceString(from, to);
   const off = head - from;
@@ -271,31 +320,17 @@ function wrapWith(mark) {
   };
 }
 
-// Enter starts a new paragraph (Markdown needs a blank line between paragraphs).
-// Lists, quotes, code blocks and frontmatter keep their usual Enter.
-function inFrontmatter(state, pos) {
-  if (!state.doc.sliceString(0, 4).match(/^---\r?\n/)) return false;
-  const end = state.doc.toString().indexOf('\n---', 3);
-  return end < 0 || pos <= end + 4;
-}
-function newParagraph(view) {
+// Enter: a new line (each line is a paragraph). In a list, Enter continues it; on an empty
+// top-level bullet it ends the list with a blank line, so the next line isn't part of the last bullet.
+function endList(view) {
   const { state } = view;
   const r = state.selection.main;
   const line = state.doc.lineAt(r.from);
-  const before = state.doc.sliceString(line.from, r.from);
-  // Enter on an empty top-level bullet or quote line ends it, leaving a blank line after it.
   if (/^([-*+]|\d+[.)])\s*(\[[ xX]\]\s*)?$|^>\s*$/.test(line.text) && r.empty && r.from === line.to) {
     view.dispatch({ changes: { from: line.from, to: line.to, insert: '\n' }, selection: { anchor: line.from + 1 }, scrollIntoView: true, userEvent: 'input' });
     return true;
   }
-  if (/^\s*([-*+]|\d+[.)])\s/.test(line.text) || /^\s*>/.test(line.text)) return false;
-  if (inFrontmatter(state, r.from)) return false;
-  for (let n = syntaxTree(state).resolveInner(r.from, -1); n; n = n.parent) if (/^(FencedCode|CodeBlock|Table|HTMLBlock)$/.test(n.name)) return false;
-  // On an empty line, or right after a blank line, one line break is enough.
-  const prevBlank = line.number > 1 && !state.doc.line(line.number - 1).text.trim();
-  const insert = !before.trim() && (!line.text.trim() || prevBlank) ? '\n' : '\n\n';
-  view.dispatch(state.update(state.replaceSelection(insert), { scrollIntoView: true, userEvent: 'input' }));
-  return true;
+  return false;
 }
 function lineBreak(view) {
   view.dispatch(view.state.update(view.state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' }));
@@ -322,7 +357,7 @@ export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewr
         typeC.of(typewriter ? typewriterExt : []),
         EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences', 'aria-label': 'Note text' }),
         Prec.highest(keymap.of([
-          { key: 'Enter', run: newParagraph },
+          { key: 'Enter', run: endList },
           { key: 'Shift-Enter', run: lineBreak },
           { key: 'Mod-b', run: wrapWith('**') },
           { key: 'Mod-i', run: wrapWith('*') },

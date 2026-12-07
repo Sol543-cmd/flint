@@ -444,7 +444,7 @@ function bind() {
   document.addEventListener('visibilitychange', () => {
     if (!active() || $('#write').hidden) return;
     if (document.visibilityState === 'hidden') flushEditor();
-    else { screenOn(true); statusBar(true); }
+    else { screenOn(true); statusBar(true); if (W.screen === 'edit') setTimeout(() => W.ed?.focus(), 50); }
   });
   window.addEventListener('pagehide', () => { if (active()) flushEditor(); });
   // Keyboard shortcuts (Bluetooth keyboard).
@@ -456,6 +456,20 @@ function bind() {
     if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); if (W.screen === 'dash' && W.panel) showDash('replace', { panel: 'search', focusSearch: true }); else if (W.screen === 'dash') showDash('push', { panel: 'search', focusSearch: true }); else goDash({ panel: 'search', focusSearch: true }); return; }
     if (mod && !e.shiftKey && k === 'f' && W.screen === 'dash') { e.preventDefault(); showDash(W.panel ? 'replace' : 'push', { panel: 'search', focusSearch: true }); return; }
     if (mod && e.shiftKey && k === 'f' && W.screen !== 'edit') { e.preventDefault(); toggleFocus(); return; }
+    // Enter on the empty dashboard starts a new note.
+    if (e.key === 'Enter' && !mod && W.screen === 'dash' && !W.panel && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); showNew(); return; }
+    // In a note, if the keyboard's focus wandered off (the phone sat idle, or the keyboard
+    // reconnected), put it back in the text where it was, and type the key there.
+    if (W.screen === 'edit' && W.ed && !W.ed.view.hasFocus && e.key !== 'Escape' && !e.defaultPrevented && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
+      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab'].includes(e.key) && e.key !== 'Tab') return;
+      e.preventDefault();
+      W.ed.focus();
+      if (!W.locked && !mod && (e.key.length === 1 || e.key === 'Enter')) {
+        const v = W.ed.view;
+        v.dispatch(v.state.update(v.state.replaceSelection(e.key === 'Enter' ? '\n' : e.key), { scrollIntoView: true, userEvent: 'input' }));
+      }
+      return;
+    }
     // Esc goes back to the empty dashboard from anywhere (the editor handles its own Esc).
     if (e.key === 'Escape' && !e.defaultPrevented) {
       if (W.screen === 'pick' && W.pickFor === 'setup') return;
