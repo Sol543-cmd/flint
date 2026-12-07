@@ -1,6 +1,6 @@
 // Flint – Write: a minimal writing mode, chosen per device in Settings.
-// It edits the same Obsidian vault (through the same sync engine) with a quiet
-// dashboard and an Obsidian-style live-preview editor.
+// It edits the same Obsidian vault (through the same sync engine) with a blank
+// dashboard (a + and a bar along the bottom) and an Obsidian-style live-preview editor.
 import * as sy from './sync.js';
 
 const { V } = sy;
@@ -12,8 +12,8 @@ const byName = (a, b) => collator.compare(a, b);
 const cleanName = (s) => s.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
 
 const W = {
-  api: null, ed: null, id: null, folder: '', newFolder: '', sel: 0, loading: null,
-  statusTimer: null, lastSaved: true,
+  api: null, ed: null, id: null, panel: null, folder: '', newFolder: '', sel: 0, loading: null,
+  statusTimer: null, wakeLock: null,
 };
 const P = () => W.api.P;
 const save = () => W.api.savePrefs();
@@ -26,6 +26,27 @@ export function init(api) {
 }
 export const active = () => P().mode === 'write';
 
+// ---------- the Android app: keep the screen on, hide the notification bar ----------
+const isApp = () => !!window.Capacitor?.isNativePlatform?.();
+const native = (plugin, method, opts = {}) => (isApp() ? window.Capacitor.nativePromise(plugin, method, opts) : Promise.reject(new Error('Not in the app')));
+async function screenOn(on) {
+  if (on) {
+    try { await native('KeepAwake', 'keepAwake'); return; } catch { /* not in the app, or an older app: use the browser's wake lock */ }
+    try {
+      if (!W.wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+        W.wakeLock = await navigator.wakeLock.request('screen');
+        W.wakeLock.addEventListener('release', () => { W.wakeLock = null; });
+      }
+    } catch { /* not allowed right now; tried again when Flint comes back into view */ }
+  } else {
+    native('KeepAwake', 'allowSleep').catch(() => {});
+    try { await W.wakeLock?.release(); } catch { /* already released */ }
+    W.wakeLock = null;
+  }
+}
+// Only in the Android app: Flint in Chrome never goes full screen in Write.
+const statusBar = (hidden) => native('StatusBar', hidden ? 'hide' : 'show').catch(() => {});
+
 // ---------- entering and leaving ----------
 export async function enter({ setup = false } = {}) {
   P().mode = 'write';
@@ -33,12 +54,16 @@ export async function enter({ setup = false } = {}) {
   $('#app').hidden = true;
   $('#write').hidden = false;
   applyLook();
+  screenOn(true);
+  statusBar(true);
   loadEditorLib().catch(() => {}); // ready for offline writing
-  if (setup || P().writeFolder == null) { history.replaceState({ w: 'dash' }, ''); showFolderPick('setup'); return; }
+  if (setup || P().writeFolder == null) { history.replaceState({ w: 'dash', d: 0 }, ''); showFolderPick('setup'); return; }
   showDash('replace');
 }
 export function leave() {
   closeEditor();
+  screenOn(false);
+  statusBar(false);
   P().mode = 'flint';
   save();
   $('#write').hidden = true;
@@ -62,16 +87,45 @@ function showScreen(name) {
   W.screen = name;
 }
 
+// ---------- history: every screen knows how many steps it is from the dashboard ----------
+const depth = () => history.state?.d || 0;
+function go(state, h) {
+  if (h === 'push') history.pushState({ ...state, d: depth() + 1 }, '');
+  else if (h === 'replace') history.replaceState({ ...state, d: depth() }, '');
+}
+// Esc: straight back to the empty dashboard from anywhere, saving the note first.
+// `then` opens a panel once the dashboard is showing (Ctrl O from a note).
+function goDash(then = null) {
+  flushEditor();
+  W.afterDash = then && typeof then === 'object' && then.panel ? then : null;
+  const d = depth();
+  if (d > 0) { history.go(-d); return; }
+  showDash('none');
+  if (W.afterDash) { const n = W.afterDash; W.afterDash = null; showDash('push', n); }
+}
+
 // ---------- dashboard ----------
-function showDash(h = 'push', { folder = W.folder, focusSearch = false } = {}) {
+function showDash(h = 'push', { panel = null, folder = '', focusSearch = false } = {}) {
   closeEditor();
+  W.panel = panel;
   W.folder = folder || '';
-  if (h === 'push') history.pushState({ w: 'dash', folder: W.folder }, '');
-  else if (h === 'replace') history.replaceState({ w: 'dash', folder: W.folder }, '');
+  go({ w: 'dash', panel, folder: W.folder }, h);
   showScreen('dash');
-  $('#w-q').value = '';
-  renderDash();
-  if (focusSearch) setTimeout(() => $('#w-q').focus(), 30);
+  const open = !!panel;
+  $('#w-panel').hidden = !open;
+  $('#w-scrim').hidden = !open;
+  $$('#w-bar [data-wpanel]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.wpanel === panel)));
+  $('#w-searchbox').hidden = panel !== 'search';
+  if (panel !== 'search') $('#w-q').value = '';
+  if (open) renderPanel();
+  if (open && (focusSearch || panel === 'search')) setTimeout(() => $('#w-q').focus(), 30);
+  else if (!open && document.activeElement && $('#w-dash').contains(document.activeElement)) document.activeElement.blur();
+}
+// Bar buttons: open a panel, switch panels, or close the one that's open.
+function togglePanel(name) {
+  if (W.panel === name) { goDash(); return; }
+  if (W.panel) showDash('replace', { panel: name });
+  else showDash('push', { panel: name });
 }
 
 const notesIn = (folder) => [...V.notes.values()].filter((n) => sy.dirName(n.path) === folder);
@@ -90,63 +144,73 @@ function noteMeta(n) {
   const t = f?.mtime ? Date.parse(f.mtime) : 0;
   return `${d ? d.split('/').pop() : 'Vault'}${t ? ` · ${W.api.ago(t)}` : ''}`;
 }
-function recentNotes() {
+function recentNotes(max = 12) {
   const ids = W.api.store.get('wrecent', []).map(sy.resolveId).filter((id) => V.notes.has(id));
-  const out = ids.map((id) => V.notes.get(id));
-  if (out.length < 6) {
+  const out = [...new Set(ids)].map((id) => V.notes.get(id));
+  if (out.length < max) {
     const more = [...V.notes.values()].filter((n) => !ids.includes(n.id))
       .sort((a, b) => (Date.parse(V.files.get(b.id)?.mtime || 0) || 0) - (Date.parse(V.files.get(a.id)?.mtime || 0) || 0));
-    out.push(...more.slice(0, 6 - out.length));
+    out.push(...more.slice(0, max - out.length));
   }
-  return out.slice(0, 8);
+  return out.slice(0, max);
 }
 const noteRow = (n, i) => `<li><button class="w-row" data-wopen="${esc(n.id)}" data-i="${i}"><span class="w-row-name">${esc(sy.baseName(n.path))}</span><span class="w-row-meta">${esc(noteMeta(n))}</span></button></li>`;
 const folderRow = (p, i) => `<li><button class="w-frow" data-wfolder="${esc(p)}" data-i="${i}"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>${esc(p.split('/').pop())}</span><small>${countUnder(p)}</small></button></li>`;
 
-function renderDash() {
-  const q = $('#w-q').value.trim().toLowerCase();
-  const f = W.folder;
-  $('#w-crumb').hidden = !f && !q;
+function renderPanel() {
+  const panel = W.panel;
+  if (!panel) return;
+  const l1h = $('#w-list1h'), l1 = $('#w-list1'), l2h = $('#w-list2h'), l2 = $('#w-list2'), crumb = $('#w-crumb');
   W.sel = 0;
-  if (q) {
-    const words = q.split(/\s+/);
-    const hit = (s) => words.every((w) => s.toLowerCase().includes(w));
-    const folders = [...new Set([...V.files.values()].filter((x) => x.folder && x.path).map((x) => x.path))].filter((p) => hit(p.split('/').pop())).sort(byName).slice(0, 8);
-    const notes = [...V.notes.values()].filter((n) => hit(n.path)).sort((a, b) => {
-      const an = sy.baseName(a.path).toLowerCase().startsWith(q) ? 0 : 1, bn = sy.baseName(b.path).toLowerCase().startsWith(q) ? 0 : 1;
-      return an - bn || byName(sy.baseName(a.path), sy.baseName(b.path));
-    }).slice(0, 30);
-    $('#w-crumb').innerHTML = `<span>Results for “${esc($('#w-q').value.trim())}”</span>`;
-    $('#w-list1h').textContent = 'Notes';
-    $('#w-list1').innerHTML = notes.map(noteRow).join('') || '<li class="w-empty">No notes match.</li>';
-    $('#w-list2h').hidden = !folders.length;
-    $('#w-list2h').textContent = 'Folders';
-    $('#w-list2').innerHTML = folders.map((p, i) => folderRow(p, notes.length + i)).join('');
-  } else if (f) {
-    const parts = f.split('/');
-    $('#w-crumb').innerHTML = `<button data-wfolder="">Vault</button>${parts.map((p, i) => `<span>/</span><button data-wfolder="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`).join('')}`;
-    const notes = notesIn(f).sort((a, b) => byName(sy.baseName(a.path), sy.baseName(b.path)));
-    const subs = subFolders(f);
-    $('#w-list1h').textContent = 'Notes';
-    $('#w-list1').innerHTML = notes.map(noteRow).join('') || '<li class="w-empty">No notes in this folder yet. Tap + to write one here.</li>';
-    $('#w-list2h').hidden = !subs.length;
-    $('#w-list2h').textContent = 'Folders';
-    $('#w-list2').innerHTML = subs.map((p, i) => folderRow(p, notes.length + i)).join('');
+  crumb.hidden = true;
+  l2h.hidden = true;
+  l2.innerHTML = '';
+  $('#w-panel').setAttribute('aria-label', { recent: 'Recent notes', search: 'Search', folders: 'Folders' }[panel]);
+  if (panel === 'recent') {
+    l1h.textContent = 'Recent';
+    l1.innerHTML = recentNotes().map(noteRow).join('') || '<li class="w-empty">Notes you write will show up here.</li>';
+  } else if (panel === 'search') {
+    const raw = $('#w-q').value.trim();
+    const q = raw.toLowerCase();
+    if (!q) {
+      l1h.textContent = 'Recent';
+      l1.innerHTML = recentNotes(6).map(noteRow).join('');
+    } else {
+      const words = q.split(/\s+/);
+      const hit = (s) => words.every((w) => s.toLowerCase().includes(w));
+      const notes = [...V.notes.values()].filter((n) => hit(n.path)).sort((a, b) => {
+        const an = sy.baseName(a.path).toLowerCase().startsWith(q) ? 0 : 1, bn = sy.baseName(b.path).toLowerCase().startsWith(q) ? 0 : 1;
+        return an - bn || byName(sy.baseName(a.path), sy.baseName(b.path));
+      }).slice(0, 30);
+      const folders = [...new Set([...V.files.values()].filter((x) => x.folder && x.path).map((x) => x.path))].filter((p) => hit(p.split('/').pop())).sort(byName).slice(0, 8);
+      l1h.textContent = 'Notes';
+      l1.innerHTML = notes.map(noteRow).join('') || '<li class="w-empty">No notes match.</li>';
+      l2h.hidden = !folders.length;
+      l2h.textContent = 'Folders';
+      l2.innerHTML = folders.map((p, i) => folderRow(p, notes.length + i)).join('');
+    }
   } else {
-    const rec = recentNotes();
-    const subs = subFolders('');
-    $('#w-list1h').textContent = 'Recent';
-    $('#w-list1').innerHTML = rec.map(noteRow).join('') || '<li class="w-empty">Notes you write will show up here.</li>';
-    $('#w-list2h').hidden = !subs.length;
-    $('#w-list2h').textContent = 'Folders';
-    $('#w-list2').innerHTML = subs.map((p, i) => folderRow(p, rec.length + i)).join('');
+    const f = W.folder;
+    const parts = f ? f.split('/') : [];
+    crumb.hidden = false;
+    crumb.innerHTML = `<span class="w-crumbs"><button data-wfolder="">Vault</button>${parts.map((p, i) => `<span>/</span><button data-wfolder="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</button>`).join('')}</span><button class="w-link w-newhere" data-wnewhere>+ New note here</button>`;
+    const subs = subFolders(f);
+    const notes = notesIn(f).sort((a, b) => byName(sy.baseName(a.path), sy.baseName(b.path)));
+    l1h.textContent = 'Folders';
+    l1h.hidden = !subs.length;
+    l1.innerHTML = subs.map(folderRow).join('');
+    l2h.hidden = false;
+    l2h.textContent = 'Notes';
+    l2.innerHTML = notes.map((n, i) => noteRow(n, subs.length + i)).join('') || '<li class="w-empty">No notes in this folder yet.</li>';
+    return markSel();
   }
+  l1h.hidden = false;
   markSel();
 }
-function dashItems() { return $$('#w-dash [data-i]'); }
+const panelItems = () => $$('#w-panel [data-i]');
 function markSel() {
-  const items = dashItems();
-  items.forEach((b, i) => b.classList.toggle('w-sel', i === W.sel && !!$('#w-q').value.trim()));
+  const on = W.panel === 'search' && !!$('#w-q').value.trim();
+  panelItems().forEach((b, i) => b.classList.toggle('w-sel', on && i === W.sel));
 }
 
 // ---------- folder picking (setup, new note, settings) ----------
@@ -157,7 +221,7 @@ function showFolderPick(purpose) {
   $('#w-pick-hint').hidden = purpose !== 'setup';
   $('#w-pick-q').value = '';
   renderPick();
-  if (purpose !== 'setup') history.pushState({ w: 'pick' }, '');
+  if (purpose !== 'setup') go({ w: 'pick', pickFor: purpose }, 'push');
   setTimeout(() => $('#w-pick-q').focus(), 30);
 }
 function renderPick() {
@@ -166,8 +230,8 @@ function renderPick() {
   const rows = [''].concat(all).filter((p) => !q || p.toLowerCase().includes(q));
   const current = W.pickFor === 'new' ? W.newFolder : P().writeFolder;
   $('#w-pick-list').innerHTML = rows.map((p) => {
-    const depth = q ? 0 : p ? p.split('/').length - 1 : 0;
-    return `<li><button class="w-frow${p === current ? ' w-cur' : ''}" data-wpick="${esc(p)}" style="padding-left:${depth * 18}px"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>${esc(p ? p.split('/').pop() : 'Vault (top folder)')}${q && p.includes('/') ? `<small class="w-sub">${esc(sy.dirName(p))}</small>` : ''}</span>${p === current ? '<small>Current</small>' : ''}</button></li>`;
+    const dep = q ? 0 : p ? p.split('/').length - 1 : 0;
+    return `<li><button class="w-frow${p === current ? ' w-cur' : ''}" data-wpick="${esc(p)}" style="padding-left:${dep * 18}px"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>${esc(p ? p.split('/').pop() : 'Vault (top folder)')}${q && p.includes('/') ? `<small class="w-sub">${esc(sy.dirName(p))}</small>` : ''}</span>${p === current ? '<small>Current</small>' : ''}</button></li>`;
   }).join('') || '<li class="w-empty">No folders match.</li>';
 }
 function picked(p) {
@@ -177,10 +241,10 @@ function picked(p) {
 }
 
 // ---------- new note ----------
-function showNew() {
-  W.newFolder = W.folder || P().writeFolder || '';
+function showNew(folder = P().writeFolder || '') {
   if (!V.files.size && !V.notes.size) { W.api.toast('Your vault hasn’t downloaded yet.'); return; }
-  history.pushState({ w: 'new' }, '');
+  W.newFolder = folder;
+  go({ w: 'new', folder }, 'push');
   showScreen('new');
   $('#w-new-name').value = '';
   $('#w-new-folder').textContent = W.newFolder || 'Vault';
@@ -211,8 +275,7 @@ async function openEditor(id, h = 'push') {
   W.id = n.id;
   const rec = [n.id, ...W.api.store.get('wrecent', []).filter((x) => x !== n.id)].slice(0, 30);
   W.api.store.set('wrecent', rec);
-  if (h === 'push') history.pushState({ w: 'edit', id: n.id }, '');
-  else if (h === 'replace') history.replaceState({ w: 'edit', id: n.id }, '');
+  go({ w: 'edit', id: n.id }, h);
   showScreen('edit');
   const d = sy.dirName(n.path);
   $('#w-path').textContent = `${d ? `${d} / ` : ''}${sy.baseName(n.path)}`;
@@ -221,6 +284,7 @@ async function openEditor(id, h = 'push') {
   const locked = n.readOnly || n.conflict;
   $('#w-banner').hidden = !locked;
   $('#w-banner').textContent = n.conflict ? 'This note changed in two places. Switch to Flint and open it in Edit to choose what to keep.' : locked ? 'This note uses a format Flint can’t save without changing it, so it opens read-only.' : '';
+  W.locked = locked;
   W.ed = window.FlintEditor.create({
     parent: box,
     doc: n.local,
@@ -233,7 +297,7 @@ async function openEditor(id, h = 'push') {
       updateCount(text);
       setStatus('typing');
     },
-    onEscape: () => history.back(),
+    onEscape: () => goDash(),
     onLink: (target, wiki) => {
       if (!wiki) { if (/^https?:/i.test(target)) window.open(target, '_blank', 'noopener'); return; }
       const t = sy.resolveNote(target.trim(), n.path);
@@ -246,7 +310,18 @@ async function openEditor(id, h = 'push') {
   setStatus(n.dirty || n.pendingCreate ? 'pending' : 'saved');
   setTimeout(() => W.ed?.focus(), 30);
 }
+// Save what's in the editor right now (including a word the keyboard is still composing)
+// and start uploading it, rather than waiting for the usual pause.
+function flushEditor() {
+  if (!W.ed || !W.id) return;
+  const text = W.ed.commit ? W.ed.commit() : W.ed.getDoc();
+  const n = V.notes.get(sy.resolveId(W.id));
+  if (!n || W.locked) return;
+  if (n.local !== text) sy.editLocal(n.id, text);
+  if ((n.dirty || n.pendingCreate) && navigator.onLine) sy.sync({ quick: true });
+}
 function closeEditor() {
+  flushEditor();
   if (W.ed) { W.ed.destroy(); W.ed = null; }
   W.id = null;
 }
@@ -278,7 +353,7 @@ function onSync(type, data) {
   if (!active()) return;
   if (type === 'renamed' && W.id === data.from) {
     W.id = data.to;
-    if (history.state?.w === 'edit' && history.state.id === data.from) history.replaceState({ w: 'edit', id: data.to }, '');
+    if (history.state?.w === 'edit' && history.state.id === data.from) history.replaceState({ ...history.state, id: data.to }, '');
   }
   if (type === 'renamed') W.api.store.set('wrecent', W.api.store.get('wrecent', []).map((x) => (x === data.from ? data.to : x)));
   if (type === 'note' && W.ed && data.id === sy.resolveId(W.id) && data.external) {
@@ -286,13 +361,13 @@ function onSync(type, data) {
     if (n && n.local !== W.ed.getDoc()) W.ed.setDoc(n.local);
   }
   if (['saved', 'status', 'renamed'].includes(type) && W.screen === 'edit' && $('#w-status').textContent !== '') setStatus(currentState());
-  if (type === 'tree' && W.screen === 'dash') renderDash();
+  if (type === 'tree' && W.screen === 'dash' && W.panel) renderPanel();
   if (type === 'tree' && W.screen === 'pick') renderPick();
 }
 
 // ---------- writing settings ----------
 function showSettings() {
-  history.pushState({ w: 'wset' }, '');
+  go({ w: 'wset' }, W.panel ? 'replace' : 'push');
   showScreen('wset');
   fillSettings();
 }
@@ -312,39 +387,46 @@ function fillSettings() {
 export function onPop(st) {
   st = st || {};
   if (st.w === 'edit' && V.notes.has(sy.resolveId(st.id))) openEditor(st.id, 'none');
-  else if (st.w === 'new') { showScreen('new'); }
-  else if (st.w === 'wset') { showScreen('wset'); fillSettings(); }
-  else if (st.w === 'pick') { showScreen('pick'); renderPick(); }
-  else showDash('none', { folder: st.folder || '' });
+  else if (st.w === 'new') { closeEditor(); W.newFolder = st.folder ?? W.newFolder; showScreen('new'); }
+  else if (st.w === 'wset') { closeEditor(); showScreen('wset'); fillSettings(); }
+  else if (st.w === 'pick') { closeEditor(); W.pickFor = st.pickFor || W.pickFor; showScreen('pick'); renderPick(); }
+  else {
+    showDash('none', { panel: st.panel || null, folder: st.folder || '' });
+    if (W.afterDash && !st.d) { const n = W.afterDash; W.afterDash = null; showDash('push', n); }
+  }
 }
 
 // ---------- wiring ----------
 function bind() {
-  $('#w-q').addEventListener('input', renderDash);
+  $('#w-q').addEventListener('input', renderPanel);
   $('#w-q').addEventListener('keydown', (e) => {
-    const items = dashItems();
+    const items = panelItems();
     if (e.key === 'ArrowDown') { e.preventDefault(); W.sel = Math.min(items.length - 1, W.sel + 1); markSel(); items[W.sel]?.scrollIntoView({ block: 'nearest' }); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); W.sel = Math.max(0, W.sel - 1); markSel(); items[W.sel]?.scrollIntoView({ block: 'nearest' }); }
     else if (e.key === 'Enter') { e.preventDefault(); items[W.sel]?.click(); }
-    else if (e.key === 'Escape') { if ($('#w-q').value) { $('#w-q').value = ''; renderDash(); } else $('#w-q').blur(); }
   });
-  $('#w-dash').addEventListener('click', (e) => {
+  $('#w-panel').addEventListener('click', (e) => {
     const o = e.target.closest('[data-wopen]');
     if (o) { openEditor(o.dataset.wopen); return; }
+    if (e.target.closest('[data-wnewhere]')) { showNew(W.folder); return; }
     const f = e.target.closest('[data-wfolder]');
-    if (f) { showDash('push', { folder: f.dataset.wfolder }); }
+    if (f) showDash(W.panel === 'folders' ? 'push' : 'replace', { panel: 'folders', folder: f.dataset.wfolder });
   });
-  $('#w-plus').addEventListener('click', showNew);
+  $('#w-bar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-wpanel]');
+    if (b) togglePanel(b.dataset.wpanel);
+  });
+  $('#w-scrim').addEventListener('click', () => goDash());
+  $('#w-plus').addEventListener('click', () => showNew());
   $('#w-gear').addEventListener('click', showSettings);
   $('#w-pick-q').addEventListener('input', renderPick);
   $('#w-pick-list').addEventListener('click', (e) => { const b = e.target.closest('[data-wpick]'); if (b) picked(b.dataset.wpick); });
   $('#w-new-change').addEventListener('click', () => showFolderPick('new'));
-  $('#w-new-cancel').addEventListener('click', () => history.back());
+  $('#w-new-cancel').addEventListener('click', () => goDash());
   $('#w-new-form').addEventListener('submit', (e) => { e.preventDefault(); createFromNew(); });
-  $('#w-new-name').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); history.back(); } });
-  $('#w-back').addEventListener('click', () => history.back());
+  $('#w-back').addEventListener('click', () => goDash());
   $('#w-count').addEventListener('click', () => { P().wCount = 'off'; save(); applyLook(); });
-  $('#w-set-back').addEventListener('click', () => history.back());
+  $('#w-set-back').addEventListener('click', () => goDash());
   $('#ws-change').addEventListener('click', () => showFolderPick('settings'));
   $('#ws-font').addEventListener('change', (e) => { P().wFont = e.target.value; save(); applyLook(); });
   $('#ws-size').addEventListener('change', (e) => { P().wSize = e.target.value; save(); applyLook(); });
@@ -357,16 +439,29 @@ function bind() {
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (active()) applyLook(); });
   window.addEventListener('online', () => { if (W.screen === 'edit') setStatus(currentState()); });
   window.addEventListener('offline', () => { if (W.screen === 'edit') setStatus(currentState()); });
+  // Leaving Flint (home button, switching apps, screen off): save now; when it comes back,
+  // keep the screen on and the notification bar hidden again.
+  document.addEventListener('visibilitychange', () => {
+    if (!active() || $('#write').hidden) return;
+    if (document.visibilityState === 'hidden') flushEditor();
+    else { screenOn(true); statusBar(true); }
+  });
+  window.addEventListener('pagehide', () => { if (active()) flushEditor(); });
   // Keyboard shortcuts (Bluetooth keyboard).
   document.addEventListener('keydown', (e) => {
     if (!active() || $('#write').hidden) return;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); if (W.screen !== 'new') showNew(); return; }
-    if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); if (W.screen === 'dash') $('#w-q').focus(); else showDash('push', { folder: '', focusSearch: true }); return; }
-    if (mod && !e.shiftKey && k === 'f' && W.screen === 'dash') { e.preventDefault(); $('#w-q').focus(); return; }
+    if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); if (W.screen === 'dash' && W.panel) showDash('replace', { panel: 'search', focusSearch: true }); else if (W.screen === 'dash') showDash('push', { panel: 'search', focusSearch: true }); else goDash({ panel: 'search', focusSearch: true }); return; }
+    if (mod && !e.shiftKey && k === 'f' && W.screen === 'dash') { e.preventDefault(); showDash(W.panel ? 'replace' : 'push', { panel: 'search', focusSearch: true }); return; }
     if (mod && e.shiftKey && k === 'f' && W.screen !== 'edit') { e.preventDefault(); toggleFocus(); return; }
-    if (e.key === 'Escape' && ['pick', 'wset'].includes(W.screen) && !(W.screen === 'pick' && W.pickFor === 'setup')) { e.preventDefault(); history.back(); }
-    if (e.key === 'Escape' && W.screen === 'dash' && document.activeElement !== $('#w-q') && W.folder) { e.preventDefault(); history.back(); }
+    // Esc goes back to the empty dashboard from anywhere (the editor handles its own Esc).
+    if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (W.screen === 'pick' && W.pickFor === 'setup') return;
+      if (W.screen === 'dash' && !W.panel) return;
+      e.preventDefault();
+      goDash();
+    }
   });
 }

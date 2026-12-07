@@ -271,6 +271,37 @@ function wrapWith(mark) {
   };
 }
 
+// Enter starts a new paragraph (Markdown needs a blank line between paragraphs).
+// Lists, quotes, code blocks and frontmatter keep their usual Enter.
+function inFrontmatter(state, pos) {
+  if (!state.doc.sliceString(0, 4).match(/^---\r?\n/)) return false;
+  const end = state.doc.toString().indexOf('\n---', 3);
+  return end < 0 || pos <= end + 4;
+}
+function newParagraph(view) {
+  const { state } = view;
+  const r = state.selection.main;
+  const line = state.doc.lineAt(r.from);
+  const before = state.doc.sliceString(line.from, r.from);
+  // Enter on an empty top-level bullet or quote line ends it, leaving a blank line after it.
+  if (/^([-*+]|\d+[.)])\s*(\[[ xX]\]\s*)?$|^>\s*$/.test(line.text) && r.empty && r.from === line.to) {
+    view.dispatch({ changes: { from: line.from, to: line.to, insert: '\n' }, selection: { anchor: line.from + 1 }, scrollIntoView: true, userEvent: 'input' });
+    return true;
+  }
+  if (/^\s*([-*+]|\d+[.)])\s/.test(line.text) || /^\s*>/.test(line.text)) return false;
+  if (inFrontmatter(state, r.from)) return false;
+  for (let n = syntaxTree(state).resolveInner(r.from, -1); n; n = n.parent) if (/^(FencedCode|CodeBlock|Table|HTMLBlock)$/.test(n.name)) return false;
+  // On an empty line, or right after a blank line, one line break is enough.
+  const prevBlank = line.number > 1 && !state.doc.line(line.number - 1).text.trim();
+  const insert = !before.trim() && (!line.text.trim() || prevBlank) ? '\n' : '\n\n';
+  view.dispatch(state.update(state.replaceSelection(insert), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+}
+function lineBreak(view) {
+  view.dispatch(view.state.update(view.state.replaceSelection('\n'), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+}
+
 // ---------- the editor ----------
 export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewriter = false, onChange, onEscape, onLink, onToggleFocus }) {
   const focusC = new Compartment(), typeC = new Compartment();
@@ -290,7 +321,9 @@ export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewr
         focusC.of(focus !== 'off' ? focusPlugin(focus) : []),
         typeC.of(typewriter ? typewriterExt : []),
         EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences', 'aria-label': 'Note text' }),
-        Prec.high(keymap.of([
+        Prec.highest(keymap.of([
+          { key: 'Enter', run: newParagraph },
+          { key: 'Shift-Enter', run: lineBreak },
           { key: 'Mod-b', run: wrapWith('**') },
           { key: 'Mod-i', run: wrapWith('*') },
           { key: 'Mod-Shift-f', run: () => { onToggleFocus?.(); return true; } },
@@ -341,6 +374,8 @@ export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewr
       view.dispatch({ effects });
     },
     focus: () => view.focus(),
+    // Finish any word the keyboard is still composing, so it's part of the text.
+    commit() { if (view.composing) { view.contentDOM.blur(); } return view.state.doc.toString(); },
     destroy: () => view.destroy(),
   };
 }

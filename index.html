@@ -474,25 +474,31 @@
 <!-- Flint – Write -->
 <div id="write" hidden>
   <section id="w-dash" class="w-screen" hidden>
-    <header class="w-top">
-      <span class="w-brand">Flint · Write</span>
-      <button class="w-ib" id="w-gear" aria-label="Writing settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
-    </header>
-    <div class="w-search">
-      <label for="w-q" class="sr">Search notes and folders</label>
-      <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
-      <input id="w-q" type="search" placeholder="Search notes and folders" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <kbd>Ctrl O</kbd>
+    <div class="w-blank">
+      <button class="w-plus" id="w-plus" aria-label="New note (Ctrl N)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
     </div>
-    <div class="w-crumb" id="w-crumb" hidden></div>
-    <div class="w-lists">
-      <h2 class="w-h" id="w-list1h">Recent</h2>
-      <ul class="w-list" id="w-list1"></ul>
-      <h2 class="w-h" id="w-list2h">Folders</h2>
-      <ul class="w-list" id="w-list2"></ul>
-    </div>
-    <button class="w-plus" id="w-plus" aria-label="New note"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
-    <span class="w-plus-key">Ctrl N</span>
+    <div class="w-scrim" id="w-scrim" hidden></div>
+    <section class="w-panel" id="w-panel" hidden aria-label="Recent notes">
+      <div class="w-grab" aria-hidden="true"></div>
+      <div class="w-search" id="w-searchbox" hidden>
+        <label for="w-q" class="sr">Search notes and folders</label>
+        <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="w-q" type="search" placeholder="Find a note or folder" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go">
+      </div>
+      <div class="w-crumb" id="w-crumb" hidden></div>
+      <div class="w-lists">
+        <h2 class="w-h" id="w-list1h">Recent</h2>
+        <ul class="w-list" id="w-list1"></ul>
+        <h2 class="w-h" id="w-list2h" hidden>Folders</h2>
+        <ul class="w-list" id="w-list2"></ul>
+      </div>
+    </section>
+    <nav class="w-bar" id="w-bar" aria-label="Flint – Write">
+      <button data-wpanel="recent" aria-pressed="false"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg><span>Recent</span></button>
+      <button data-wpanel="search" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><span>Search</span></button>
+      <button data-wpanel="folders" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Folders</span></button>
+      <button id="w-gear"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button>
+    </nav>
   </section>
 
   <section id="w-pick" class="w-screen" hidden>
@@ -542,7 +548,8 @@
         <h2 class="w-h">Keyboard</h2>
         <dl>
           <dt>Ctrl N</dt><dd>New note</dd><dt>Ctrl O</dt><dd>Find a note</dd><dt>Ctrl F</dt><dd>Search (in a note: find in it)</dd>
-          <dt>Esc</dt><dd>Back to the dashboard</dd><dt>Ctrl B / Ctrl I</dt><dd>Bold / italic</dd><dt>Ctrl Shift F</dt><dd>Focus on or off</dd>
+          <dt>Enter</dt><dd>New paragraph</dd><dt>Shift Enter</dt><dd>Line break in the same paragraph</dd>
+          <dt>Esc</dt><dd>Save and go back to the dashboard</dd><dt>Ctrl B / Ctrl I</dt><dd>Bold / italic</dd><dt>Ctrl Shift F</dt><dd>Focus on or off</dd>
           <dt>Ctrl Z / Ctrl Y</dt><dd>Undo / redo</dd><dt>Ctrl click</dt><dd>Open a [[link]]</dd>
         </dl>
       </div>
