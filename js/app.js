@@ -53,6 +53,7 @@ const DEFAULTS = {
   scripture: 'on', logosMode: 'app', bibleVersion: '',
   // Flint – Write (this device only)
   mode: 'flint', writeFolder: null, wFont: 'plex', wSize: 'm', wTheme: 'auto', wType: 'on', wFocusOn: 'off', wFocus: 'paragraph', wCount: 'on',
+  wSpell: 'auto', wQfix: 'off', wLine: 'normal', wPara: 'm', wMargin: 'normal',
 };
 const P = { ...DEFAULTS, ...store.get('prefs', {}) };
 if (P.fullscreen === 'on') P.fullscreen = 'kindle';
@@ -4083,7 +4084,7 @@ async function start() {
   applyPrefs();
   bind();
   wm.init({
-    P, savePrefs, fonts: FONTS, toast, ago, store,
+    P, savePrefs, fonts: FONTS, toast, ago, store, fd,
     showFlint: () => { $('#app').hidden = false; applyPrefs(); showHome('replace'); renderSync(); },
   });
   // Check for a new version of Flint every time it opens, skipping the browser's file cache.

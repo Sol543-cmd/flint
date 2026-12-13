@@ -1,8 +1,8 @@
 // Flint – Write: the writing editor (CodeMirror 6), with Obsidian-style live preview.
 // Formatting symbols are hidden unless the cursor touches that bit of formatting;
 // heading and list markers show only on the line being edited.
-import { EditorState, EditorSelection, RangeSetBuilder, Compartment, Prec } from '@codemirror/state';
-import { EditorView, Decoration, ViewPlugin, WidgetType, keymap, drawSelection } from '@codemirror/view';
+import { EditorState, EditorSelection, RangeSetBuilder, Compartment, Prec, StateField, StateEffect, Transaction } from '@codemirror/state';
+import { EditorView, Decoration, ViewPlugin, WidgetType, keymap, drawSelection, showTooltip } from '@codemirror/view';
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 import { syntaxTree, indentUnit } from '@codemirror/language';
 import { markdown, markdownLanguage, markdownKeymap } from '@codemirror/lang-markdown';
@@ -337,9 +337,194 @@ function lineBreak(view) {
   return true;
 }
 
+// ---------- spelling: faint underlines, suggestions, autocorrect, ;; for q ----------
+// `sp` comes from Flint: { isKnown(w), suggest(w), autofix(w, {sentenceStart}), add(w), ignore(w), qfix() }
+const spellRefresh = StateEffect.define();
+const setSugg = StateEffect.define();
+const WORD_RE = /[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'’]*(?:-[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F'’]*)*/g;
+const SKIP_NODES = /^(InlineCode|FencedCode|CodeBlock|URL|Autolink|WikiLink|HTMLTag|HTMLBlock|Comment|CommentBlock|LinkLabel|ProcessingInstructionBlock)$/;
+// Parts of the note that aren't prose: code, links, web addresses, [[links]], HTML, frontmatter.
+function skipRanges(state, from, to) {
+  const out = [];
+  syntaxTree(state).iterate({ from, to, enter: (n) => { if (SKIP_NODES.test(n.name)) { out.push([n.from, n.to]); return false; } if (n.name === 'Link') { const c = n.node.cursor(); let close = null; if (c.firstChild()) do { if (c.name === 'LinkMark' && state.sliceDoc(c.from, c.to) === ']') close = c.from; } while (c.nextSibling()); if (close !== null) out.push([close, n.to]); } return undefined; } });
+  if (/^---\r?\n/.test(state.sliceDoc(0, 4))) { const end = state.doc.toString().indexOf('\n---', 3); out.push([0, end < 0 ? state.doc.length : end + 4]); }
+  return out;
+}
+const inSkip = (ranges, a, b) => ranges.some(([x, y]) => a < y && b > x);
+// The words of a line, without quotation marks stuck to their ends.
+function* wordsIn(text, base) {
+  for (const m of text.matchAll(WORD_RE)) {
+    let w = m[0], start = base + m.index;
+    const lead = w.match(/^['’]+/)?.[0].length || 0, trail = w.match(/['’]+$/)?.[0].length || 0;
+    w = w.slice(lead, w.length - trail);
+    if (!w) continue;
+    if (m.index > 0 && /[#@\\/_.]/.test(text[m.index - 1])) continue; // #tags, @names, paths, file.names
+    if (/[_.\\/]/.test(text[m.index + m[0].length] || '')) continue;
+    yield { w, from: start + lead, to: start + lead + w.length };
+  }
+}
+function wordAt(state, pos) {
+  const line = state.doc.lineAt(pos);
+  for (const x of wordsIn(line.text, line.from)) if (pos >= x.from && pos <= x.to) return x;
+  return null;
+}
+const miss = Decoration.mark({ class: 'fw-miss' });
+function spellUnderlines(sp) {
+  return ViewPlugin.fromClass(class {
+    constructor(view) { this.decorations = this.build(view); }
+    update(u) { if (u.docChanged || u.viewportChanged || u.selectionSet || u.transactions.some((t) => t.effects.some((e) => e.is(spellRefresh)))) this.decorations = this.build(u.view); }
+    build(view) {
+      const { state } = view;
+      const b = new RangeSetBuilder();
+      const head = state.selection.main.empty ? state.selection.main.head : -1;
+      for (const { from, to } of view.visibleRanges) {
+        const skip = skipRanges(state, from, to);
+        for (let pos = from; pos <= to;) {
+          const line = state.doc.lineAt(pos);
+          pos = line.to + 1;
+          for (const x of wordsIn(line.text, line.from)) {
+            if (x.to === head) continue; // still being typed
+            if (inSkip(skip, x.from, x.to) || sp.isKnown(x.w)) continue;
+            b.add(x.from, x.to, miss);
+          }
+        }
+      }
+      return b.finish();
+    }
+  }, { decorations: (v) => v.decorations });
+}
+// The suggestions popup for one word.
+const suggField = StateField.define({
+  create: () => null,
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setSugg)) return e.value;
+    if (!v) return v;
+    if (tr.docChanged) return null;
+    if (tr.selection) { const h = tr.state.selection.main.head; if (h < v.from || h > v.to) return null; }
+    return v;
+  },
+  provide: (f) => showTooltip.from(f, (v) => (v ? { pos: v.from, above: false, strictSide: false, arrow: false, create: (view) => ({ dom: suggDom(view, v) }) } : null)),
+});
+let SP = null; // the speller in use (one editor at a time)
+function suggDom(view, v) {
+  const box = document.createElement('div');
+  box.className = 'fw-sugg';
+  box.setAttribute('role', 'listbox');
+  box.setAttribute('aria-label', `Suggestions for ${v.word}`);
+  const items = [...v.items.map((t) => ({ t, kind: 'word' })), { t: 'Add to dictionary', kind: 'add' }, { t: 'Ignore', kind: 'ignore' }];
+  items.forEach((it, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `fw-sugg-${it.kind}${i === v.sel ? ' fw-sugg-on' : ''}`;
+    b.textContent = it.t;
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', String(i === v.sel));
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', (e) => { e.preventDefault(); pickSugg(view, v, it); });
+    box.append(b);
+  });
+  if (!v.items.length) { const p = document.createElement('p'); p.className = 'fw-sugg-none'; p.textContent = 'No suggestions'; box.prepend(p); }
+  return box;
+}
+function pickSugg(view, v, it) {
+  if (it.kind === 'word') view.dispatch({ changes: { from: v.from, to: v.to, insert: it.t }, selection: { anchor: v.from + it.t.length }, effects: setSugg.of(null), userEvent: 'input.spell' });
+  else {
+    if (it.kind === 'add') SP?.add(v.word); else SP?.ignore(v.word);
+    view.dispatch({ effects: [setSugg.of(null), spellRefresh.of(null)] });
+  }
+  view.focus();
+}
+function openSugg(view, x) {
+  if (!SP || !x || SP.isKnown(x.w) || inSkip(skipRanges(view.state, x.from, x.to), x.from, x.to)) return false;
+  view.dispatch({ effects: setSugg.of({ from: x.from, to: x.to, word: x.w, items: SP.suggest(x.w), sel: 0 }) });
+  return true;
+}
+const suggKeys = [
+  { key: 'Mod-.', run: (view) => { const h = view.state.selection.main.head; return openSugg(view, wordAt(view.state, h) || wordAt(view.state, Math.max(0, h - 1))); } },
+  { key: 'ArrowDown', run: (view) => { const v = view.state.field(suggField, false); if (!v) return false; view.dispatch({ effects: setSugg.of({ ...v, sel: Math.min(v.items.length + 1, v.sel + 1) }) }); return true; } },
+  { key: 'ArrowUp', run: (view) => { const v = view.state.field(suggField, false); if (!v) return false; view.dispatch({ effects: setSugg.of({ ...v, sel: Math.max(0, v.sel - 1) }) }); return true; } },
+  { key: 'Enter', run: (view) => { const v = view.state.field(suggField, false); if (!v) return false; const items = [...v.items.map((t) => ({ t, kind: 'word' })), { kind: 'add' }, { kind: 'ignore' }]; pickSugg(view, v, items[v.sel]); return true; } },
+  { key: 'Escape', run: (view) => { const v = view.state.field(suggField, false); if (!v) return false; view.dispatch({ effects: setSugg.of(null) }); return true; } },
+];
+// Autocorrect when a word is finished (a space, punctuation or a new line typed after it),
+// plus Backspace right after a correction to undo it, and ;; for q / :: for Q.
+const BOUNDARY = /^[\s.,;:!?)\]}"”…—–]/;
+function spellTyping(sp) {
+  let lastFix = null;
+  return [
+    EditorView.updateListener.of((u) => {
+      if (!u.docChanged) return;
+      if (u.transactions.some((t) => t.isUserEvent('input.autocorrect'))) return;
+      lastFix = null;
+      if (!u.transactions.some((t) => t.isUserEvent('input'))) return;
+      let at = -1, ins = '';
+      u.changes.iterChanges((fA, tA, fB, tB, text) => { ins = text.toString(); at = fB; });
+      if (at < 0 || !BOUNDARY.test(ins) || ins.length > 8) return;
+      const state = u.state;
+      const line = state.doc.lineAt(at);
+      const before = line.text.slice(0, at - line.from);
+      const m = /[A-Za-z\u00C0-\u024F'’-]+$/.exec(before);
+      if (!m) return;
+      let word = m[0].replace(/^['’-]+/, '');
+      const trail = word.match(/['’]+$/)?.[0].length || 0;
+      word = word.slice(0, word.length - trail);
+      if (!word) return;
+      const to = at - trail, from = to - word.length;
+      if (inSkip(skipRanges(state, line.from, line.to), from, to)) return;
+      if (from > line.from && /[#@\\/_.]/.test(state.sliceDoc(from - 1, from))) return;
+      const pre = state.sliceDoc(line.from, from);
+      const sentenceStart = !pre.trim() || /([.!?]["'”’)\]]*\s+|^\s*([-*+]|\d+[.)])\s+|^#+\s+|^>\s*)$/.test(pre);
+      const fixed = sp.autofix(word, { sentenceStart });
+      if (!fixed || fixed === word) return;
+      const view = u.view;
+      queueMicrotask(() => {
+        if (view.state.sliceDoc(from, to) !== word) return;
+        view.dispatch({ changes: { from, to, insert: fixed }, userEvent: 'input.autocorrect', annotations: Transaction.addToHistory.of(true) });
+        const end = at + ins.length + (fixed.length - word.length);
+        lastFix = { from, to: from + fixed.length, word, fixed, end };
+      });
+    }),
+    Prec.highest(keymap.of([{ key: 'Backspace', run: (view) => {
+      const f = lastFix;
+      const sel = view.state.selection.main;
+      if (!f || !sel.empty || sel.head !== f.end || view.state.sliceDoc(f.from, f.to) !== f.fixed) return false;
+      lastFix = null;
+      sp.ignore(f.word);
+      view.dispatch({ changes: { from: f.from, to: f.end, insert: f.word }, selection: { anchor: f.from + f.word.length }, userEvent: 'delete.autocorrect' });
+      return true;
+    } }])),
+    EditorView.inputHandler.of((view, from, to, text) => {
+      if (!sp.qfix() || from !== to || (text !== ';' && text !== ':')) return false;
+      if (view.state.sliceDoc(from - 1, from) !== text) return false;
+      const q = text === ';' ? 'q' : 'Q';
+      view.dispatch({ changes: { from: from - 1, to, insert: q }, selection: { anchor: from }, userEvent: 'input.type' });
+      return true;
+    }),
+  ];
+}
+function spellExt(sp) {
+  SP = sp;
+  if (!sp) return [EditorView.contentAttributes.of({ spellcheck: 'true' })];
+  return [
+    EditorView.contentAttributes.of({ spellcheck: 'false' }),
+    spellUnderlines(sp),
+    suggField,
+    Prec.highest(keymap.of(suggKeys)),
+    spellTyping(sp),
+    EditorView.domEventHandlers({
+      click(e, view) {
+        if (e.ctrlKey || e.metaKey || !(e.target instanceof Element) || !e.target.closest('.fw-miss')) return false;
+        const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+        if (pos == null) return false;
+        return openSugg(view, wordAt(view.state, pos));
+      },
+    }),
+  ];
+}
+
 // ---------- the editor ----------
-export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewriter = false, onChange, onEscape, onLink, onToggleFocus }) {
-  const focusC = new Compartment(), typeC = new Compartment();
+export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewriter = false, spell = null, onChange, onEscape, onLink, onToggleFocus }) {
+  const focusC = new Compartment(), typeC = new Compartment(), spellC = new Compartment();
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -355,7 +540,8 @@ export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewr
         preview,
         focusC.of(focus !== 'off' ? focusPlugin(focus) : []),
         typeC.of(typewriter ? typewriterExt : []),
-        EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences', 'aria-label': 'Note text' }),
+        EditorView.contentAttributes.of({ autocorrect: 'on', autocapitalize: 'sentences', 'aria-label': 'Note text' }),
+        spellC.of(spellExt(spell)),
         Prec.highest(keymap.of([
           { key: 'Enter', run: endList },
           { key: 'Shift-Enter', run: lineBreak },
@@ -402,8 +588,11 @@ export function create({ parent, doc = '', cursor = 'end', focus = 'off', typewr
       const head = Math.min(view.state.selection.main.head, text.length);
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: head } });
     },
-    setOptions({ focus: f, typewriter: tw }) {
+    // Spelling changed (dictionary loaded, a word added, settings): redraw the underlines.
+    refreshSpell() { view.dispatch({ effects: spellRefresh.of(null) }); },
+    setOptions({ focus: f, typewriter: tw, spell: spl }) {
       const effects = [];
+      if (spl !== undefined) effects.push(spellC.reconfigure(spellExt(spl)));
       if (f !== undefined) effects.push(focusC.reconfigure(f !== 'off' ? focusPlugin(f) : []));
       if (tw !== undefined) effects.push(typeC.reconfigure(tw ? typewriterExt : []));
       view.dispatch({ effects });

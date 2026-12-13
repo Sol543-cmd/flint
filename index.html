@@ -539,10 +539,16 @@
     <div class="w-pad w-settings">
       <div class="w-field"><span>New notes go in</span><strong id="ws-folder"></strong><button class="w-link" id="ws-change">Change</button></div>
       <label class="w-field"><span>Font</span><select id="ws-font"></select></label>
-      <label class="w-field"><span>Text size</span><select id="ws-size"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option><option value="xl">Extra large</option></select></label>
+      <label class="w-field"><span>Text size</span><select id="ws-size"><option value="xs">Extra small</option><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option><option value="xl">Extra large</option><option value="xxl">Huge</option></select></label>
+      <label class="w-field"><span>Line spacing</span><select id="ws-line"><option value="compact">Compact</option><option value="normal">Normal</option><option value="relaxed">Relaxed</option></select></label>
+      <label class="w-field"><span>Space between paragraphs</span><select id="ws-para"><option value="none">None</option><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select></label>
+      <label class="w-field"><span>Margins</span><select id="ws-margin"><option value="narrow">Narrow</option><option value="normal">Normal</option><option value="wide">Wide</option></select></label>
       <label class="w-field"><span>Theme</span><select id="ws-theme"><option value="auto">Match phone</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label class="w-field"><span>Typewriter scrolling</span><select id="ws-type"><option value="on">On</option><option value="off">Off</option></select></label>
       <label class="w-field"><span>Focus</span><select id="ws-focus"><option value="off">Off</option><option value="sentence">Current sentence</option><option value="paragraph">Current paragraph</option></select></label>
+      <label class="w-field"><span>Spelling</span><select id="ws-spell"><option value="auto">Autocorrect</option><option value="underline">Underline only</option><option value="off">Off</option></select></label>
+      <label class="w-field"><span>My keyboard’s Q key doesn’t work</span><select id="ws-q"><option value="off">Off</option><option value="on">On</option></select></label>
+      <p class="w-hint">Autocorrect fixes obvious slips as you finish a word (Backspace right away undoes it) and gives other unknown words a faint underline: tap one for suggestions. The Q fix puts back a missing q (uickly → quickly); type ;; for q and :: for Q.</p>
       <label class="w-field"><span>Word count</span><select id="ws-count"><option value="on">Show</option><option value="off">Hide</option></select></label>
       <div class="w-keys">
         <h2 class="w-h">Keyboard</h2>
@@ -550,7 +556,7 @@
           <dt>Ctrl N</dt><dd>New note</dd><dt>Ctrl O</dt><dd>Find a note</dd><dt>Ctrl F</dt><dd>Search (in a note: find in it)</dd>
           <dt>Enter</dt><dd>New line (on the dashboard: new note)</dd><dt>Tab / Shift Tab</dt><dd>Indent or outdent a bullet</dd>
           <dt>Esc</dt><dd>Save and go back to the dashboard</dd><dt>Ctrl B / Ctrl I</dt><dd>Bold / italic</dd><dt>Ctrl Shift F</dt><dd>Focus on or off</dd>
-          <dt>Ctrl Z / Ctrl Y</dt><dd>Undo / redo</dd><dt>Ctrl click</dt><dd>Open a [[link]]</dd>
+          <dt>Ctrl Z / Ctrl Y</dt><dd>Undo / redo</dd><dt>Ctrl click</dt><dd>Open a [[link]]</dd><dt>Ctrl .</dt><dd>Spelling suggestions for the word at the cursor</dd>
         </dl>
       </div>
       <button class="w-btn" id="ws-sync">Sync now</button>

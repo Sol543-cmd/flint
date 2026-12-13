@@ -2,6 +2,7 @@
 // It edits the same Obsidian vault (through the same sync engine) with a blank
 // dashboard (a + and a bar along the bottom) and an Obsidian-style live-preview editor.
 import * as sy from './sync.js';
+import * as spell from './spell.js';
 
 const { V } = sy;
 const $ = (s, el = document) => el.querySelector(s);
@@ -17,7 +18,10 @@ const W = {
 };
 const P = () => W.api.P;
 const save = () => W.api.savePrefs();
-const SIZES = { s: 16, m: 18, l: 20, xl: 23 };
+const SIZES = { xs: 14, s: 16, m: 18, l: 20, xl: 23, xxl: 26 };
+const LINE = { compact: 1.45, normal: 1.75, relaxed: 2.05 };
+const PARA = { none: 0, s: 0.25, m: 0.5, l: 0.85 };
+const MARGIN = { narrow: 14, normal: 26, wide: 44 };
 
 export function init(api) {
   W.api = api;
@@ -47,6 +51,32 @@ async function screenOn(on) {
 // Only in the Android app: Flint in Chrome never goes full screen in Write.
 const statusBar = (hidden) => native('StatusBar', hidden ? 'hide' : 'show').catch(() => {});
 
+// ---------- spelling ----------
+const spellOn = () => P().wSpell !== 'off';
+const qOn = () => P().wQfix === 'on';
+const SPELLER = {
+  isKnown: (w) => !spellOn() || spell.isKnown(w),
+  suggest: (w) => spell.suggest(w, { qfix: qOn() }),
+  autofix: (w, o) => spell.autofix(w, { ...o, level: P().wSpell === 'auto' ? 'auto' : 'underline', qfix: qOn() }),
+  add: (w) => { W.api.fd.put('dict', w.toLowerCase(), { w }); loadUserWords(); W.api.toast(`“${w}” added to your dictionary.`, 1800); },
+  ignore: (w) => spell.ignore(w),
+  qfix: qOn,
+};
+const spellerFor = () => (spellOn() || qOn() ? SPELLER : null);
+function loadUserWords() { spell.setUserWords(W.api.fd.all('dict').map((r) => r.w || r.key)); W.ed?.refreshSpell?.(); }
+// The dictionary loads once; then the vault's own words are learned a few notes at a time.
+function startSpelling() {
+  if (!spellOn() && !qOn()) return;
+  spell.ready().then(() => {
+    loadUserWords();
+    W.ed?.refreshSpell?.();
+    if (!W.vaultLearned) {
+      W.vaultLearned = true;
+      setTimeout(() => spell.learnVaultSlowly([...V.notes.values()].map((n) => n.local || '')).then(() => W.ed?.refreshSpell?.()), 1500);
+    }
+  }).catch(() => {});
+}
+
 // ---------- entering and leaving ----------
 export async function enter({ setup = false } = {}) {
   P().mode = 'write';
@@ -57,6 +87,7 @@ export async function enter({ setup = false } = {}) {
   screenOn(true);
   statusBar(true);
   loadEditorLib().catch(() => {}); // ready for offline writing
+  startSpelling();
   if (setup || P().writeFolder == null) { history.replaceState({ w: 'dash', d: 0 }, ''); showFolderPick('setup'); return; }
   showDash('replace');
 }
@@ -78,6 +109,9 @@ function applyLook() {
   root.style.setProperty('--wfont', fam);
   root.style.setProperty('--wsize', `${SIZES[p.wSize] || 18}px`);
   root.classList.toggle('w-nocount', p.wCount === 'off');
+  root.style.setProperty('--wlh', String(LINE[p.wLine] || 1.75));
+  root.style.setProperty('--wpara', `${PARA[p.wPara] ?? 0.5}em`);
+  root.style.setProperty('--wmargin', `${MARGIN[p.wMargin] ?? 26}px`);
   const meta = document.querySelector('meta[name=theme-color]');
   if (meta) meta.content = root.dataset.wtheme === 'dark' ? '#16161a' : '#fbfbf9';
 }
@@ -118,7 +152,7 @@ function showDash(h = 'push', { panel = null, folder = '', focusSearch = false }
   $('#w-searchbox').hidden = panel !== 'search';
   if (panel !== 'search') $('#w-q').value = '';
   if (open) renderPanel();
-  if (open && (focusSearch || panel === 'search')) setTimeout(() => $('#w-q').focus(), 30);
+  if (open && (focusSearch || panel === 'search')) { $('#w-q').focus(); setTimeout(() => { if (W.panel === 'search') $('#w-q').focus(); }, 30); }
   else if (!open && document.activeElement && $('#w-dash').contains(document.activeElement)) document.activeElement.blur();
 }
 // Bar buttons: open a panel, switch panels, or close the one that's open.
@@ -291,6 +325,7 @@ async function openEditor(id, h = 'push') {
     cursor: 'end',
     focus: P().wFocusOn === 'on' ? P().wFocus : 'off',
     typewriter: P().wType === 'on',
+    spell: spellerFor(),
     onChange: (text) => {
       if (locked) return;
       sy.editLocal(W.id, text);
@@ -374,13 +409,18 @@ function showSettings() {
 function fillSettings() {
   const p = P();
   $('#ws-folder').textContent = p.writeFolder ? p.writeFolder : 'Vault (top folder)';
-  $('#ws-font').innerHTML = `<option value="plex">IBM Plex Mono (writing)</option>${Object.entries(W.api.fonts).map(([k, f]) => `<option value="${k}">${esc(f[0])}</option>`).join('')}`;
+  $('#ws-font').innerHTML = `<option value="plex">IBM Plex Mono</option>${Object.entries(W.api.fonts).map(([k, f]) => `<option value="${k}">${esc(f[0])}</option>`).join('')}`;
   $('#ws-font').value = p.wFont;
   $('#ws-size').value = p.wSize;
   $('#ws-theme').value = p.wTheme;
   $('#ws-type').value = p.wType;
   $('#ws-focus').value = p.wFocusOn === 'on' ? p.wFocus : 'off';
   $('#ws-count').value = p.wCount;
+  $('#ws-spell').value = p.wSpell;
+  $('#ws-q').value = p.wQfix;
+  $('#ws-line').value = p.wLine;
+  $('#ws-para').value = p.wPara;
+  $('#ws-margin').value = p.wMargin;
 }
 
 // ---------- history (Android back) ----------
@@ -434,6 +474,13 @@ function bind() {
   $('#ws-type').addEventListener('change', (e) => { P().wType = e.target.value; save(); });
   $('#ws-focus').addEventListener('change', (e) => { const v = e.target.value; P().wFocusOn = v === 'off' ? 'off' : 'on'; if (v !== 'off') P().wFocus = v; save(); });
   $('#ws-count').addEventListener('change', (e) => { P().wCount = e.target.value; save(); applyLook(); });
+  $('#ws-spell').addEventListener('change', (e) => { P().wSpell = e.target.value; save(); startSpelling(); });
+  $('#ws-q').addEventListener('change', (e) => { P().wQfix = e.target.value; save(); startSpelling(); });
+  $('#ws-line').addEventListener('change', (e) => { P().wLine = e.target.value; save(); applyLook(); });
+  $('#ws-para').addEventListener('change', (e) => { P().wPara = e.target.value; save(); applyLook(); });
+  $('#ws-margin').addEventListener('change', (e) => { P().wMargin = e.target.value; save(); applyLook(); });
+  // Words added on another device arrive with Flint's synced data.
+  W.api.fd.onChange(() => { if (active() && spell.isReady()) loadUserWords(); });
   $('#ws-sync').addEventListener('click', () => { sy.sync(); W.api.toast('Syncing…', 1500); });
   $('#ws-flint').addEventListener('click', () => leave());
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (active()) applyLook(); });
@@ -456,6 +503,8 @@ function bind() {
     if (mod && !e.shiftKey && k === 'o') { e.preventDefault(); if (W.screen === 'dash' && W.panel) showDash('replace', { panel: 'search', focusSearch: true }); else if (W.screen === 'dash') showDash('push', { panel: 'search', focusSearch: true }); else goDash({ panel: 'search', focusSearch: true }); return; }
     if (mod && !e.shiftKey && k === 'f' && W.screen === 'dash') { e.preventDefault(); showDash(W.panel ? 'replace' : 'push', { panel: 'search', focusSearch: true }); return; }
     if (mod && e.shiftKey && k === 'f' && W.screen !== 'edit') { e.preventDefault(); toggleFocus(); return; }
+    // With Search open, typing always goes into the search box.
+    if (W.screen === 'dash' && W.panel === 'search' && document.activeElement !== $('#w-q') && !mod && e.key.length === 1) $('#w-q').focus();
     // Enter on the empty dashboard starts a new note.
     if (e.key === 'Enter' && !mod && W.screen === 'dash' && !W.panel && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) { e.preventDefault(); showNew(); return; }
     // In a note, if the keyboard's focus wandered off (the phone sat idle, or the keyboard

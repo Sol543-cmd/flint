@@ -1,6 +1,6 @@
 // Offline support: keeps the app itself available without a connection.
 // Notes live in IndexedDB (see js/db.js); this only caches the app files.
-const VERSION = 'flint-24';
+const VERSION = 'flint-25';
 const SHELL = [
   './',
   'index.html',
@@ -27,6 +27,7 @@ const SHELL = [
   'js/books.js',
   'js/wordread.js',
   'js/write.js',
+  'js/spell.js',
   'vendor/jszip.min.js',
   'vendor/purify.min.js',
   'icons/flint-mark.svg',
@@ -97,7 +98,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   // Large files that never change (Bibles, fonts, libraries, icons): cache first.
-  if (/\/(bible|fonts|vendor|icons)\//.test(url.pathname)) {
+  if (/\/(bible|fonts|vendor|icons|dict)\//.test(url.pathname)) {
     e.respondWith(caches.open(VERSION).then(async (c) => {
       const hit = await c.match(req, { ignoreSearch: true });
       if (hit) return hit;
